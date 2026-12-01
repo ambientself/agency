@@ -133,8 +133,8 @@ then writes a fresh config from the parsed values with `smol-toml`'s
 `[[allowlists]]`; with 8.30.1 that hid a planted email. The gate parses
 the written file again and blocks unless it equals the accepted values.
 It passes that file to gitleaks, never the store's file. So gitleaks
-reads only what the check accepted, even where `smol-toml` and gitleaks' TOML parser would read the
-store's file differently. CI applies the same check. The global allowlist
+reads only what the check accepted, even where `smol-toml` and gitleaks'
+TOML parser would read the store's file differently. CI applies the same check. The global allowlist
 therefore applies only to gitleaks' own rules, as gitleaks ships them, and
 its path entries never match, because stdin input has no path.
 

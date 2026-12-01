@@ -56,6 +56,8 @@ found_version=${found_version#v}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/secret-check.XXXXXX") || die "cannot create temp dir"
 trap 'rm -rf "$work"' EXIT
+# gitleaks reports resolved paths; macOS $TMPDIR sits behind a symlink.
+work=$(cd "$work" && pwd -P) || die "cannot resolve temp dir"
 
 # Copy every target into its own numbered slot. Scanning the copy (from an
 # empty working directory) keeps a .gitleaksignore or .gitleaks.toml in the

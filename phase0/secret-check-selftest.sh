@@ -62,6 +62,10 @@ expect() { # name, expected exit, command...
 expect "clean sample passes"        0 "$check" --denylist "$tmp/denylist.txt" "$tmp/clean"
 expect "planted fake key blocks"    1 "$check" --denylist "$tmp/denylist.txt" "$tmp/key"
 expect "denylist hit blocks"        1 "$check" --denylist "$tmp/denylist.txt" "$tmp/deny"
+case "$("$check" --denylist "$tmp/denylist.txt" "$tmp/key" 2>&1)" in
+  *"$tmp/key/exp.md:8"*) echo "ok   finding names the scanned file and line" ;;
+  *) echo "FAIL finding does not name $tmp/key/exp.md:8"; fail=1 ;;
+esac
 expect "allow comment is ignored"   1 "$check" --denylist "$tmp/denylist.txt" "$tmp/allow"
 expect "missing denylist blocks"    2 env -u AGENCY_DENYLIST "$check" "$tmp/clean"
 expect "absent denylist file blocks" 2 "$check" --denylist "$tmp/nope.txt" "$tmp/clean"

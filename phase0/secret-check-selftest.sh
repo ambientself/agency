@@ -44,6 +44,26 @@ cp "$tmp/clean/exp.md" "$tmp/allow/exp.md"
 printf 'aws_secret_access_key = %s # gitleaks:allow\n' "$secret" >> "$tmp/allow/exp.md"
 printf 'exp.md:generic-api-key:8\n' > "$tmp/allow/.gitleaksignore"
 
+# Shapes gitleaks' default allowlist or file sniffing would skip.
+mkdir "$tmp/email" "$tmp/svg" "$tmp/magic" "$tmp/binary"
+printf 'ping false.positive@example.com\n' > "$tmp/email/exp.md"
+printf 'key %s\n' "$akid" > "$tmp/svg/diagram.svg"
+printf '%%PDF-1.4\nkey %s\n' "$akid" > "$tmp/magic/exp.md"
+printf '\037\213\010\000\000' > "$tmp/binary/exp.md.gz"
+
+# A denylist saved with a byte-order mark still matches its first entry.
+printf '\357\273\277Globex Industries\n' > "$tmp/bom.txt"
+
+# A gitleaks stand-in that reports the pinned version but finds nothing.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" = version ] && echo 8.30.1\nexit 0\n' > "$tmp/fake-gitleaks"
+chmod +x "$tmp/fake-gitleaks"
+
+# A copy of the check whose patterns lost a rule: the canary must catch it.
+mkdir "$tmp/broken"
+cp "$check" "$tmp/broken/"
+sed 's/^id = "agency-email"/id = "agency-mail"/' "$here/patterns.toml" > "$tmp/broken/patterns.toml"
+
 expect() { # name, expected exit, command...
   local name=$1 want=$2 got out
   shift 2
@@ -67,6 +87,14 @@ case "$("$check" --denylist "$tmp/denylist.txt" "$tmp/key" 2>&1)" in
   *) echo "FAIL finding does not name $tmp/key/exp.md:8"; fail=1 ;;
 esac
 expect "allow comment is ignored"   1 "$check" --denylist "$tmp/denylist.txt" "$tmp/allow"
+expect "allowlisted email blocks"   1 "$check" --denylist "$tmp/denylist.txt" "$tmp/email"
+expect "key in an .svg blocks"      1 "$check" --denylist "$tmp/denylist.txt" "$tmp/svg"
+expect "PDF-looking text blocks"    1 "$check" --denylist "$tmp/denylist.txt" "$tmp/magic"
+expect "BOM denylist still matches" 1 "$check" --denylist "$tmp/bom.txt" "$tmp/deny"
+expect "binary file blocks"         2 "$check" --denylist "$tmp/denylist.txt" "$tmp/binary"
+expect "patterns override refused"  2 "$check" --patterns "$tmp/denylist.txt" --denylist "$tmp/denylist.txt" "$tmp/key"
+expect "broken patterns block"      2 "$tmp/broken/secret-check.sh" --denylist "$tmp/denylist.txt" "$tmp/clean"
+expect "fake gitleaks blocks"       2 env GITLEAKS="$tmp/fake-gitleaks" "$check" --denylist "$tmp/denylist.txt" "$tmp/key"
 expect "missing denylist blocks"    2 env -u AGENCY_DENYLIST "$check" "$tmp/clean"
 expect "absent denylist file blocks" 2 "$check" --denylist "$tmp/nope.txt" "$tmp/clean"
 expect "missing gitleaks blocks"    2 env GITLEAKS="$tmp/nope" "$check" --denylist "$tmp/denylist.txt" "$tmp/clean"

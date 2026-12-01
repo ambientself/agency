@@ -1,16 +1,15 @@
 # Generic patterns for the Phase 0 secret check (gitleaks config format).
 #
-# This extends gitleaks' built-in rules with the generic shapes DESIGN.md
-# lists for .agency/patterns.toml: account ids, ARNs, internal domain and
-# CIDR shapes, and emails. Customer names and other sensitive literals do
-# not belong here; they go in the separately supplied denylist.
+# The generic shapes DESIGN.md lists for .agency/patterns.toml: account ids,
+# ARNs, internal domain and CIDR shapes, and emails. secret-check.sh runs
+# these in their own gitleaks pass, separately from gitleaks' built-in
+# rules, so gitleaks' default allowlist does not apply to them. Customer
+# names and other sensitive literals do not belong here; they go in the
+# separately supplied denylist.
 #
 # Changes to this file need review, like the store's patterns later.
 
 title = "agency phase0 generic patterns"
-
-[extend]
-useDefault = true
 
 [[rules]]
 id = "agency-aws-arn"
@@ -20,8 +19,8 @@ keywords = ["arn:aws"]
 
 [[rules]]
 id = "agency-aws-account-id"
-description = "12-digit AWS account id"
-regex = '''(?:^|[^0-9A-Za-z_.-])([0-9]{12})(?:[^0-9A-Za-z_-]|$)'''
+description = "AWS account id (12 digits, or 4-4-4 as the console shows it)"
+regex = '''(?:^|[^0-9A-Za-z])([0-9]{12}|[0-9]{4}-[0-9]{4}-[0-9]{4})(?:[^0-9A-Za-z]|$)'''
 secretGroup = 1
 
 [[rules]]
@@ -29,10 +28,6 @@ id = "agency-email"
 description = "Email address"
 regex = '''\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b'''
 keywords = ["@"]
-  [[rules.allowlists]]
-  description = "git SSH remotes are not personal addresses"
-  regexTarget = "match"
-  regexes = ['''^git@''']
 
 [[rules]]
 id = "agency-private-ipv4"

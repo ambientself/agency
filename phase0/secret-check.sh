@@ -2,16 +2,17 @@
 # Phase 0 manual secret check. Run it on every seed experience before it
 # leaves your machine (before any commit to the store, branch or push).
 #
-#   phase0/secret-check.sh --denylist PATH [--patterns PATH] FILE_OR_DIR...
+#   phase0/secret-check.sh --denylist PATH FILE_OR_DIR...
 #
-# The denylist can also come from $AGENCY_DENYLIST. It is a plain text file
+# The denylist can also come from $AGENCY_DENYLIST. It is a UTF-8 text file
 # of sensitive literals (customer names and the like), one per line; blank
 # lines and lines starting with # are ignored. It is distributed separately
 # and is never committed to this repo or to the store.
 #
-# Checks: pinned gitleaks with its built-in rules plus phase0/patterns.toml,
-# then the denylist (case-insensitive, whitespace and line breaks treated as
-# one space). Findings name the rule and file:line, never the matched text.
+# Checks: pinned gitleaks with its built-in rules, gitleaks with
+# phase0/patterns.toml, then the denylist (ASCII case-insensitive, any run
+# of whitespace or line breaks treated as one space). Findings name the
+# rule and file:line, never the matched text.
 #
 # Exit codes: 0 clean; 1 findings (blocked); 2 could not run the full check
 # (blocked). There is no override: edit the text and run it again.
@@ -20,6 +21,7 @@ set -u
 umask 077
 
 GITLEAKS_VERSION="8.30.1"
+MAX_BYTES=102400   # gitleaks scans in 100 KB chunks; experiences are small
 
 die() { echo "secret-check: BLOCKED: $*" >&2; exit 2; }
 
@@ -31,20 +33,25 @@ targets=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --denylist) [ $# -ge 2 ] || die "--denylist needs a path"; denylist=$2; shift 2 ;;
-    --patterns) [ $# -ge 2 ] || die "--patterns needs a path"; patterns=$2; shift 2 ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     --) shift; while [ $# -gt 0 ]; do targets+=("$1"); shift; done ;;
     -*) die "unknown option $1" ;;
     *) targets+=("$1"); shift ;;
   esac
 done
 
+# Text files only: no NUL bytes and valid UTF-8.
+# shellcheck disable=SC2094  # reads the same file twice, writes nothing
+is_text() { LC_ALL=C tr -d '\000' < "$1" | cmp -s - "$1" && iconv -f UTF-8 -t UTF-8 "$1" > /dev/null 2>&1; }
+
 [ ${#targets[@]} -gt 0 ] || die "nothing to scan; pass files or directories"
 [ -n "$denylist" ] || die "no denylist given (--denylist PATH or \$AGENCY_DENYLIST)"
 [ -f "$denylist" ] && [ -r "$denylist" ] || die "denylist not found or not readable: $denylist"
+is_text "$denylist" || die "denylist is not UTF-8 text: $denylist"
+case "$denylist" in /*) ;; *) denylist="./$denylist" ;; esac
 [ -f "$patterns" ] && [ -r "$patterns" ] || die "patterns file not found or not readable: $patterns"
 
-entries=$(awk '{ sub(/\r$/, "") } /^[[:space:]]*(#|$)/ { next } { n++ } END { print n + 0 }' "$denylist") \
+entries=$(LC_ALL=C awk 'FNR == 1 { sub(/^\357\273\277/, "") } { sub(/\r$/, "") } /^[[:space:]]*(#|$)/ { next } { n++ } END { print n + 0 }' "$denylist") \
   || die "cannot read denylist"
 [ "$entries" -gt 0 ] || die "denylist has no entries: $denylist"
 
@@ -58,72 +65,104 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/secret-check.XXXXXX") || die "cannot create te
 trap 'rm -rf "$work"' EXIT
 # gitleaks reports resolved paths; macOS $TMPDIR sits behind a symlink.
 work=$(cd "$work" && pwd -P) || die "cannot resolve temp dir"
+mkdir -p "$work/scan" "$work/orig" "$work/cwd" "$work/noignore" || die "cannot create temp dirs"
 
-# Copy every target into its own numbered slot. Scanning the copy (from an
-# empty working directory) keeps a .gitleaksignore or .gitleaks.toml in the
-# scanned text from switching rules off, and -L follows symlinks so linked
-# files are scanned rather than skipped.
-mkdir -p "$work/scan" "$work/cwd" "$work/noignore" || die "cannot create temp dirs"
-i=0
+# Stage every file as scan/<n> with one leading newline, and remember its
+# original path in orig/<n>. Neutral names keep gitleaks' path allowlists
+# (.svg, node_modules, ...) and any .gitleaksignore or .gitleaks.toml in the
+# scanned text from applying; the leading newline stops gitleaks from
+# skipping a file whose first bytes look like a PDF or RTF. Reported lines
+# are shifted back by one.
+n=0
+stage() {
+  local src=$1 size
+  n=$((n + 1))
+  [ -r "$src" ] || die "cannot read $src"
+  size=$(wc -c < "$src" | tr -d ' ') || die "cannot read $src"
+  [ "$size" -le "$MAX_BYTES" ] || die "$src is over 100 KB; experiences are small, so trim or split it"
+  is_text "$src" || die "$src is not UTF-8 text (binary, compressed or another encoding)"
+  { printf '\n'; cat "$src"; } > "$work/scan/$n" || die "cannot stage $src"
+  printf '%s' "$src" > "$work/orig/$n" || die "cannot stage $src"
+}
 for t in "${targets[@]}"; do
-  i=$((i + 1))
-  [ -e "$t" ] || die "no such file or directory: $t"
-  mkdir "$work/scan/$i" || die "cannot stage $t"
   if [ -d "$t" ]; then
-    cp -RL "$t/." "$work/scan/$i/" || die "cannot copy $t"
-    rm -rf "$work/scan/$i/.git"
+    find -L "$t" -name .git -prune -o -type f -print0 > "$work/list" 2> /dev/null || die "cannot list files in $t"
+    while IFS= read -r -d '' f; do stage "$f"; done < "$work/list"
+  elif [ -f "$t" ]; then
+    stage "$t"
   else
-    cp -L "$t" "$work/scan/$i/" || die "cannot copy $t"
+    die "no such file or directory: $t"
   fi
 done
+[ "$n" -gt 0 ] || die "no files to scan"
 
-# Map a staged path back to what the user passed.
-original_path() {
-  local rel=${1#"$work/scan/"} n rest t
-  n=${rel%%/*}
-  rest=${rel#*/}
-  t=${targets[$((n - 1))]}
-  if [ -d "$t" ]; then echo "${t%/}/$rest"; else echo "$t"; fi
-}
+# A canary, built at run time, that each gitleaks pass must flag with every
+# rule listed for it below. If one does not fire, the scan did not really
+# run (wrong binary, broken config), and the check fails closed.
+akid="AKIA$(printf 'QW5H7KZ2RT4M3XPL')"
+printf 'aws_access_key_id = %s\nrole arn:aws:iam::%s:role/canary\nmail canary.check@%s\nnet 10.20.0.0/16\nhost build01.%s\n' \
+  "$akid" "2109876$(printf '54321')" "example.com" "internal" > "$work/scan/canary" || die "cannot write canary"
+printf '[extend]\nuseDefault = true\n' > "$work/builtin.toml" || die "cannot write config"
 
 findings="$work/findings"
-: > "$findings"
-
-# 1. gitleaks: built-in rules plus the generic patterns.
+: > "$findings" || die "cannot write findings"
 printf '%s\n' '{{ range . }}{{ .RuleID }}	{{ .File }}	{{ .StartLine }}' '{{ end }}' > "$work/report.tmpl"
-(
-  cd "$work/cwd" || exit 2
-  env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML "$gitleaks_bin" dir "$work/scan" \
-    --config "$patterns" \
-    --gitleaks-ignore-path "$work/noignore" \
-    --ignore-gitleaks-allow \
-    --redact --no-banner --log-level error \
-    --exit-code 99 \
-    --report-format template --report-template "$work/report.tmpl" \
-    --report-path "$work/gitleaks.out"
-) > /dev/null 2> "$work/gitleaks.err"
-status=$?
-if [ "$status" -eq 99 ] && [ -s "$work/gitleaks.out" ]; then
+
+# run_gitleaks LABEL CONFIG CANARY_RULE...
+run_gitleaks() {
+  local label=$1 config=$2 out="$work/$1.out" status rule file line r k
+  shift 2
+  (
+    cd "$work/cwd" || exit 2
+    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML "$gitleaks_bin" dir "$work/scan" \
+      --config "$config" \
+      --gitleaks-ignore-path "$work/noignore" \
+      --ignore-gitleaks-allow \
+      --redact --no-banner --log-level error \
+      --exit-code 99 \
+      --report-format template --report-template "$work/report.tmpl" \
+      --report-path "$out"
+  ) > /dev/null 2> "$work/$label.err"
+  status=$?
+  if [ "$status" -ne 99 ] || [ ! -s "$out" ]; then
+    sed 's/^/  /' "$work/$label.err" >&2
+    die "gitleaks ($label) failed (exit $status)"
+  fi
+  : > "$work/$label.canary"
   while IFS='	' read -r rule file line; do
     [ -n "$rule" ] || continue
-    printf 'gitleaks:%s\t%s:%s\n' "$rule" "$(original_path "$file")" "$line" >> "$findings"
-  done < "$work/gitleaks.out"
-elif [ "$status" -ne 0 ] || [ ! -f "$work/gitleaks.out" ]; then
-  sed 's/^/  /' "$work/gitleaks.err" >&2
-  die "gitleaks failed (exit $status)"
-fi
+    k=${file##*/}
+    if [ "$k" = canary ]; then
+      echo "$rule" >> "$work/$label.canary"
+    else
+      [ -f "$work/orig/$k" ] || die "gitleaks ($label) reported an unknown file"
+      printf 'gitleaks:%s\t%s:%s\n' "$rule" "$(cat "$work/orig/$k")" "$((line - 1))" >> "$findings" \
+        || die "cannot write findings"
+    fi
+  done < "$out"
+  for r in "$@"; do
+    grep -qx "$r" "$work/$label.canary" || die "scanner self-check failed: gitleaks ($label) did not flag its canary with $r"
+  done
+}
 
-# 2. Denylist: each entry is a literal, matched case-insensitively with any
-# run of whitespace (including line breaks) treated as one space.
-find "$work/scan" -type f > "$work/files" || die "cannot list staged files"
-while IFS= read -r f; do
-  awk -v file="$f" '
+# 1. gitleaks built-in rules (with gitleaks' own allowlist for them).
+run_gitleaks builtin "$work/builtin.toml" aws-access-token
+# 2. The generic patterns, alone, so no default allowlist can hide them.
+run_gitleaks patterns "$patterns" agency-aws-arn agency-aws-account-id agency-email agency-private-ipv4 agency-internal-domain
+
+# 3. Denylist: each entry is a literal, matched ASCII case-insensitively
+# with any run of whitespace (including line breaks) treated as one space.
+k=0
+while [ "$k" -lt "$n" ]; do
+  k=$((k + 1))
+  LC_ALL=C awk '
     function norm(s) { s = tolower(s); gsub(/[[:space:]]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
     NR == FNR {
+      if (FNR == 1) sub(/^\357\273\277/, "")
       sub(/\r$/, "")
       if ($0 ~ /^[[:space:]]*(#|$)/) next
       e = norm($0)
-      if (e != "") { n++; entry[n] = e; entry_line[n] = FNR }
+      if (e != "") { m++; entry[m] = e; entry_line[m] = FNR }
       next
     }
     {
@@ -133,22 +172,22 @@ while IFS= read -r f; do
       last = FNR
     }
     END {
-      if (n == 0) exit 3
-      for (k = 1; k <= n; k++) {
+      if (m == 0) exit 3
+      for (i = 1; i <= m; i++) {
         off = 0
-        while ((p = index(substr(text, off + 1), entry[k])) > 0) {
+        while ((p = index(substr(text, off + 1), entry[i])) > 0) {
           pos = off + p
           ln = 1
           for (j = 1; j <= last; j++) if (start[j] <= pos) ln = j
-          printf "denylist:entry-%d\t%s\t%d\n", entry_line[k], file, ln
+          printf "denylist:entry-%d\t%d\n", entry_line[i], ln - 1
           off = pos
         }
       }
-    }' "$denylist" "$f" > "$work/deny.out" || die "denylist scan failed"
-  while IFS='	' read -r rule file line; do
-    printf '%s\t%s:%s\n' "$rule" "$(original_path "$file")" "$line" >> "$findings"
+    }' "$denylist" "$work/scan/$k" > "$work/deny.out" || die "denylist scan failed"
+  while IFS='	' read -r rule line; do
+    printf '%s\t%s:%s\n' "$rule" "$(cat "$work/orig/$k")" "$line" >> "$findings" || die "cannot write findings"
   done < "$work/deny.out"
-done < "$work/files"
+done
 
 if [ -s "$findings" ]; then
   sort -u "$findings" > "$work/findings.sorted" || die "cannot sort findings"
@@ -157,4 +196,4 @@ if [ -s "$findings" ]; then
   exit 1
 fi
 
-echo "secret-check: clean ($i target(s); gitleaks $GITLEAKS_VERSION + $(basename "$patterns"); denylist $entries entries)"
+echo "secret-check: clean ($n file(s); gitleaks $GITLEAKS_VERSION built-in rules + $(basename "$patterns"); denylist $entries entries)"

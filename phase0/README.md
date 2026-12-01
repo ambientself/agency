@@ -56,21 +56,28 @@ store, branch or push ([ADR 0010](../docs/adr/0010-local-secret-gate-blocks-befo
 
 What it does:
 
-- gitleaks with its built-in rules plus [patterns.toml](patterns.toml): AWS
-  ARNs and account ids, emails, private IPv4 addresses and CIDRs, and
-  internal host name shapes. `gitleaks:allow` comments, `.gitleaksignore`
-  files and gitleaks config files in the scanned text are ignored.
-- every denylist entry, case-insensitive, with runs of whitespace and line
-  breaks treated as one space.
+- gitleaks' built-in rules, then [patterns.toml](patterns.toml) in its own
+  pass (AWS ARNs and account ids, emails, private IPv4 addresses and CIDRs,
+  internal host name shapes), so gitleaks' default allowlist does not hide
+  them. Files are scanned under neutral names, so gitleaks' path allowlists
+  (`.svg`, `node_modules`, ...), `gitleaks:allow` comments, `.gitleaksignore`
+  files and gitleaks config files in the scanned text change nothing.
+- every denylist entry, ASCII case-insensitive, with runs of whitespace and
+  line breaks treated as one space. Letters outside ASCII must match in
+  case, so add both forms of such a name.
+- each gitleaks pass must also flag a canary built at run time, so a broken
+  binary or config cannot report clean.
 - findings print the rule and `file:line` only, never the matched text.
   For the denylist the rule is `denylist:entry-N`, where N is the entry's
   line in the denylist.
 
 Exit 0 means clean. Exit 1 means findings; exit 2 means the check could not
-run in full (no denylist, an empty or unreadable one, gitleaks missing or
-the wrong version, or a scanner error). Both block. There is no override
-flag: edit the text and run it again. The generic patterns are expected to
-flag some harmless text; reword it rather than weaken a pattern.
+run in full: no denylist, an empty or non-UTF-8 one, gitleaks missing or
+the wrong version, a scanner error or failed canary, or a file that is not
+UTF-8 text or is over 100 KB. Both block. There is no override: edit the
+text and run it again. The generic patterns are expected to flag some
+harmless text; reword it rather than weaken a pattern. `.git` directories
+inside a scanned directory are skipped.
 
 The script does not judge dangerous advice or private data that matches no
 pattern; read each experience by hand as well (see `memory-audit.md`).

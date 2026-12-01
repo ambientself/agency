@@ -28,8 +28,10 @@ references:
 #   repo: git remote get-url origin (and upstream if it exists), normalised
 #         per DESIGN.md "Anchors": lowercase host (and owner/name on
 #         github.com, gitlab.com); drop scheme, user, credentials, default
-#         ports, .git and trailing slash.
-#   path: the repo-relative directory of the files the lesson cites.
+#         ports, .git and trailing slash; keep non-default ports. An SCP-style
+#         remote (user@host:Org/X.git) becomes host/org/x.
+#   path: the repo-relative directory of the files the lesson cites or the
+#         session touched; never just the working directory.
 # No dep: anchors in Phase 0. Learned outside a git checkout: use [].
 anchors:
   - repo:<host>/<owner>/<name>
@@ -37,9 +39,9 @@ anchors:
 # Display label only; the store repo's read permission is the boundary.
 audience: team:<team>
 lineage:
-  # agent: the agent that helped learn it, if any; session: an opaque id or
-  # omit. Both are shown as claims.
-  author: { human: 'github:<login>', agent: '<agent or none>', session: '<opaque id>' }
+  # agent: the agent that helped learn it; session: an opaque id. Omit
+  # either if there is none. Both are shown as claims.
+  author: { human: 'github:<login>', agent: '<agent>', session: '<opaque id>' }
   endorsed: true          # false if you are only forwarding an agent's proposal
   shares:
     - { to: 'team:<team>', by: 'github:<login>', at: <YYYY-MM-DD> }

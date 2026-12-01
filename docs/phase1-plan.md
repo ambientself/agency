@@ -158,15 +158,29 @@ Acceptance:
   canary.
 - Decoded YAML pass: each case below scans clean as raw bytes and must
   be found by the decoded pass, with the file and key path named:
-  - a fake AWS key written with a `\x`, a `\u` and a `\U` escape;
+  - a fake AWS key written with a `\x` and with a `\U` escape;
   - a key split across escaped and literal characters (`"AKIA\x51…"`);
   - a key split by an escaped line break in a double-quoted string;
   - an email written with `\x40`;
-  - a fake key used as a mapping key (in an outcome's `context.deps`);
-  - a 12-digit account id written as a hex integer;
-  - a denylist entry with one letter escaped.
-- Controls: a fake key in a folded (`>`) and in a literal (`|`) scalar
-  is found by both passes. A clean experience and a clean outcome pass.
+  - an escaped fake key used as a mapping key (in an outcome's
+    `context.deps`), shown in the finding only by position;
+  - the same key with an empty `{}` or `[]` as its value;
+  - a denylist entry with one letter escaped, also as a mapping key;
+  - an escaped fake key in an experience with CRLF line endings, and in
+    one with a trailing space after the first `---`;
+  - an escaped fake key in the `note` of a one-line flow-style outcome,
+    reported as `note` (line numbers come from the decoded text, not the
+    file).
+- These block before gitleaks runs: the account id `012345678901`
+  written as `0x2DFDC1C35`, `0o133767016065` and `1.2345678901e10`, and
+  numbers with a leading zero or `+`. `90` and `true` pass.
+- An experience under `experiences/` or `retired/` with no frontmatter
+  fails the decoded pass.
+- Controls, found by both passes: a fake key written with a `\u` escape
+  (gitleaks decodes `\u` itself), a fake key in a folded (`>`) scalar,
+  and a multi-line fake private key in a literal (`|`) scalar, which also
+  fails if the decoded text writes line breaks as `\n`. A clean
+  experience and a clean outcome pass.
 - The decoded pass fails closed on a parse error, a duplicate key, a
   tag (`!!str` and a local `!x`), an anchor, an alias, a merge key, a
   complex or non-string key, and a mapping or sequence where the schema
@@ -174,9 +188,14 @@ Acceptance:
   the cap blocks, and a stand-in gitleaks that finds nothing blocks
   through the canary.
 - The decoded pass and the MCP read the same values: for every
-  `spec/rev-vectors.json` input that parses, each decoded field the MCP
-  returns appears verbatim in the decoded text.
-- A separate test shows the matched text appears in no output or log.
+  experience, outcome and `aliases.yaml` fixture from 1.1 that parses,
+  the (key path, value) pairs in the decoded text, keys included, equal
+  those the MCP's parser returns.
+- A workflow file with a tab in a `run: |` block passes the decoded
+  pass; one with an anchor fails it.
+- A separate test shows the matched text appears in no output or log,
+  including when the match is a mapping key or a denylist entry used as
+  one.
 - Passes clean text with no network access when the binary is cached.
 
 ### 1.4 Index
@@ -264,9 +283,10 @@ Acceptance:
   the scratch store, these fail `agency/scan`: an experience whose
   `symptoms` hold a fake key written as `"\x41KIA…"`; an outcome whose
   `note` holds an email written with `\x40`; an outcome with a fake key
-  as a `context.deps` key; and an experience with an anchor and alias.
-  Each passes the raw pass alone, and the check names the file and key
-  path.
+  as an escaped `context.deps` key; an experience with an anchor and
+  alias; a CRLF experience under `retired/` with an escaped fake key; and
+  an `aliases.yaml` with an escaped fake key. Each passes the raw pass
+  alone, and the check names the file and key path without the match.
 - The file list fails closed at 300: a scratch PR with 300 files fails
   all four checks with "too many files; split the PR". A PR with 299
   clean experiences passes `agency/scan`. A fake compare with no `files`

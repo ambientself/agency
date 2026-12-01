@@ -15,7 +15,8 @@ calls that workflow at a pinned commit. The tickets are in
 TypeScript (ESM) on Node.js 24 or later, using the official MCP TypeScript
 SDK v2 server package `@modelcontextprotocol/server` (2.4.0, 2026-10-23;
 2.0.0 shipped 2026-07-27) over stdio. One package, `@ambientself/agency`
-(name depends on the npm scope; see manual steps), has two entry points:
+(the user chose the `@ambientself` scope on 2026-12-01), has two entry
+points:
 `agency serve` (the MCP) and `agency ci <check>` (store CI). Runtime
 dependencies beyond the SDK and its `zod` 4: `yaml` 2.9.1 (2026-09-11) for
 frontmatter. The GitHub API is called with built-in `fetch`, so there is no
@@ -50,8 +51,8 @@ Why:
   registration. The package ships an `npm-shrinkwrap.json`, so `npx`
   installs pinned transitive versions too. npm never lets a published
   version change, so an exact version fixes the tarball. It is published
-  from this repo's release workflow, with npm provenance once the tool repo
-  is public (npm cannot attest a private source repo).
+  from this repo's release workflow with npm provenance, which needs the
+  tool repo to be public (see Consequences).
 - Mode is a flag in each host's registration, not a global file, because
   one laptop can run a host that enforces approval and one that does not.
   `effective_mode = restricted` unless `--mode interactive` is given and the
@@ -369,8 +370,8 @@ each store repo:
   provide; the `GET /user` check above refuses anything that is not a
   user.
 
-The rest of this section is **proposed, pending the orchestrator's
-agreement**, because it changes DESIGN.md's tool table (see Consequences):
+The rest of this section changes DESIGN.md's tool table. The user agreed
+to it on 2026-12-01, and DESIGN.md now shows the signatures:
 
 - Write tools run only when the effective mode is `interactive`, the one
   setting that says the host enforces approval of side effects. In
@@ -490,14 +491,16 @@ agreement**, because it changes DESIGN.md's tool table (see Consequences):
 
 ## Consequences
 
-- The tool repo is private today. A store repo can call a reusable
-  workflow in a private repo only when both belong to the same owner and
-  the tool repo allows it, and publishing a public npm package exposes the
-  code anyway. Before ticket 1.7 the user decides: make the tool repo
-  public, or keep store repos under `ambientself` and enable Actions access
-  for them.
-- Manual steps for the user: the npm scope and trusted publishing for the
-  package, and the App, environment and ruleset for each store repo.
+- **The tool repo becomes public** (decided by the user, 2026-12-01; the
+  user changes the visibility). Store repos under any owner can then call
+  its reusable workflow, and npm can attest provenance for the package. A
+  public npm package exposes the code anyway. Store repos stay private.
+- **The npm package is `@ambientself/agency`** (decided by the user,
+  2026-12-01).
+- Manual steps for the user: make the tool repo public, set up the
+  `@ambientself` npm scope with trusted publishing from this repo's
+  release workflow, and create the App, environment and ruleset for each
+  store repo.
 - The outcome validator adds three refusals to ADR 0007's rules, as ways
   to enforce rules that ADR 0007 already states, not new rules:
   - a PR whose base is not the default branch;
@@ -506,8 +509,8 @@ agreement**, because it changes DESIGN.md's tool table (see Consequences):
 
   `agency/outcome` is a required check, so ADR 0007's rules also bind PRs
   that a human merges.
-- DESIGN.md's tool table changes in three ways, all of which need the
-  orchestrator's agreement before ticket 1.6:
+- DESIGN.md's tool table changed in three ways, agreed by the user on
+  2026-12-01:
   - `agency_share` and `agency_record_outcome` gain an optional `confirm`,
     passed with the previewed `file` and `path`;
   - `agency_record_outcome` also needs `cwd` and `check`, because the

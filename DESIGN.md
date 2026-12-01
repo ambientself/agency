@@ -286,12 +286,22 @@ vendors without the skill.
 | `agency_context(cwd, paths?)` | read | cache freshness, number of experiences anchored to this repo, total number in the store, and up to 5 titles. Always reports totals, so a zero for this repo does not suggest the store is empty. |
 | `agency_search(cwd, query, paths?)` | read | ranked results with observations |
 | `agency_get(id)` | read | one experience with all outcomes |
-| `agency_share(cwd, draft)` | write | gate, preview, PR (needs host approval) |
-| `agency_record_outcome(id, result, note?)` | write | gate, preview, one-file PR (needs host approval) |
+| `agency_share(cwd, draft, confirm?, file?, path?)` | write | gate, preview, PR (needs host approval) |
+| `agency_record_outcome(cwd, id, result, check, note?, confirm?, file?, path?)` | write | gate, preview, one-file PR (needs host approval) |
 
 Tools take a working directory and file paths. The MCP derives `repo:`,
 `path:` and `dep:` from git itself; no model or human types an anchor
 ([ADR 0004](docs/adr/0004-anchors-derived-from-git.md)).
+
+Write tools run in two calls
+([ADR 0011](docs/adr/0011-phase1-stack-and-store-ci.md)). Without
+`confirm`, the call runs the gate and returns a preview: the exact `file`
+and `path`, the derived anchors, the audience and the PR author, plus
+`confirm`, an HMAC the server keys with a secret the agent never sees. The
+publish call passes `confirm` back with that `file` and `path`, so the
+host's approval prompt shows the exact text that will be pushed. Write
+tools refuse in restricted mode. `agency_record_outcome` takes `cwd` to
+fill the outcome's `context` and `check` (`ran` or `skipped`).
 
 ### Search
 
@@ -469,7 +479,7 @@ GitHub support to purge the PR refs.
   `git fetch` of the store. The MCP never executes or fetches anything named
   in a record.
 - **Write tools** write only to the store repo, through a PR, with host
-  approval and the human's own auth.
+  approval and the human's own auth, and only in `interactive` mode.
 - **Restricted by default.** Without an enforced approval channel, no
   contributor text reaches the model.
 - **Dangerous-advice lint.** CI labels PRs whose body, `applies_when`,

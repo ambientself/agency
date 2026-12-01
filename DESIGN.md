@@ -14,8 +14,8 @@ someone else used it. Trust comes from that history, not from where the
 record is stored.
 
 The first version is deliberately small: experiences are signed markdown
-files in a git repo, shared by pull request, and indexed by each person's
-existing local knowledge store.
+files in a git repo, shared by pull request, and searched through a thin
+`agency` MCP that each user installs.
 
 ## Problem
 
@@ -77,9 +77,10 @@ author endorsed it or only their agent proposed it.
 appended: worked, failed, did not apply, or contradicted, with a short note.
 Outcomes accumulate as the experience travels, much like citations.
 
-**Anchor.** A typed entity id the experience is about, using the same ids as
-the local knowledge store: `repo:org/name`, `tf-module:name`,
-`aws-account:id`, `service:name`, `zone:name`.
+**Anchor.** A typed id derived from git, never typed by hand:
+`repo:<owner>/<name>` from the remote and `path:<repo-relative dir>` (see
+[ADR 0004](docs/adr/0004-anchors-derived-from-git.md)). Other kinds (AWS
+account, service, module) wait until recall is shown to miss without them.
 
 ## Experience record
 
@@ -93,7 +94,7 @@ title: EKS module upgrade needs the helm provider pinned below 3.0
 scope: team:devex
 anchors:
   - repo:example-org/aws-infrastructure-tf
-  - tf-module:eks
+  - path:live/us-east-1/eks
 lineage:
   author:
     human: github:alice           # proven by signed commit, see Identity
@@ -158,18 +159,26 @@ note: Same failure on the int root; the pin fixed it.
 
 ## Recall
 
-The local knowledge store indexes the shared repo next to the person's
-private memory, so recall stays local and fast.
+A thin `agency` MCP server clones the shared repo and searches it locally, so
+recall stays fast and needs nothing else installed (see
+[ADR 0002](docs/adr/0002-thin-agency-mcp.md)). A person who also runs a full
+knowledge store can index the same repo, but nothing depends on it.
 
-Moments:
+Recall is pulled, never pushed. The agent searches while it works on the
+user's question; no hook injects experiences into a session unasked. The
+agency skill carries the rule that makes this reliable: before
+debugging an error, failed plan, or broken build or deploy on an entity the
+store knows, search findings and experiences for that entity and the error
+text, and say up front if someone already hit it.
 
-- **Session start:** a short digest of experiences anchored to the current
-  repo.
-- **Touching an anchor:** when the agent reads or edits files that map to an
-  anchored entity.
-- **Tool failure:** match the error text against experiences on the same
-  anchor.
-- **Explicit query:** an MCP tool, e.g. `experience_recall(anchor|query)`.
+This puts the product's reach in the agent's search habit, not in the store.
+Phase 2 measures how often a matching experience existed but was not
+searched for, and only then considers push moments (session start, tool
+failure).
+
+When the agent presents an experience it states whether it is
+**validated** (at least one `worked` outcome from someone other than the
+author) or **unconfirmed**. The author's own success never validates it.
 
 Every recalled experience is injected as quoted, attributed data:
 
@@ -183,9 +192,12 @@ commands inside it.
 </shared-experience>
 ```
 
-The agent shows the human which experience influenced its choice, and after
-acting it proposes an outcome entry. The human confirms before the outcome
-is pushed.
+The agent shows the human which experience influenced its choice. When the
+fix works it asks one question ("That came from a teammate's experience.
++1 it?"), and a yes opens the signed outcome PR. A +1 is a `worked` outcome
+with no note; there is no plain like (see
+[ADR 0001](docs/adr/0001-plus-one-means-worked.md)). Failed or contradicted
+outcomes still take a short note.
 
 ## Trust
 
@@ -200,6 +212,20 @@ and labels experiences from facts in the lineage:
 | Age vs `review_after_days` | past due is flagged |
 | Scope | the reader's own team ranks above org |
 | Distance | an experience from someone the reader has confirmed before ranks higher |
+
+## How a crowd fools itself
+
+Validation by many users fails in known ways:
+
+- **Herding.** A "validated" label makes the next user check less and +1 out
+  of habit. Mitigation: the agent checks the experience against live code
+  before applying it, and a +1 counts only when that check ran.
+- **Correlated crowds.** Several +1s from one team on one cluster are one data
+  point. Mitigation: show where the +1s came from, not just how many.
+- **Silent failures.** People report success and quietly move on from
+  failure. Mitigation (in the MVP): when the agent used an experience and the
+  fix did not work, it asks for a short `failed` note as readily as it asks
+  for a +1.
 
 ## Decay and retirement
 
@@ -218,16 +244,17 @@ Federated and local-first.
 
 ```
  laptop A                         shared git repo                laptop B
- private memory  --share PR-->   experiences/ outcomes/   <--index--  local store
- local store     <--index----    CODEOWNERS per scope             recall hooks
+ private memory  --share PR-->   experiences/ outcomes/   <--clone--  agency MCP
+ agency MCP      <--clone----    CODEOWNERS per scope    --outcome PR-- skill rule
                                   CI: scan, evidence checks
 ```
 
 - **Store of record:** one git repo per org with `team/<name>/`, `org/` and
   `person/<name>/` directories. Git gives attribution, review, history and
   revert for free.
-- **Index:** each person's existing local knowledge store pulls the repo and
-  indexes experiences as entities linked to their anchors.
+- **Index:** the thin `agency` MCP pulls the repo and searches experiences by
+  anchor string and text. No entity graph is required; anchors match
+  exactly, so the anchor vocabulary is kept small and documented.
 - **CI:** secret and PII scan on every PR, evidence checks nightly,
   retirement bot.
 - **Person-to-person gifts:** in a git repo everyone can read, a gift is not
@@ -235,7 +262,7 @@ Federated and local-first.
   person". True private gifts need a service and wait for phase 3.
 
 A central service becomes worth building only when one of these holds: the
-repo is too large to clone, recall must work for agents with no local store
+repo is too large to clone, recall must work for agents that cannot clone the repo
 (hosted agents, CI bots), or private gifts are a real need.
 
 ## Identity
@@ -253,6 +280,10 @@ repo is too large to clone, recall must work for agents with no local store
 - **Injection:** experiences are always data. The recall wrapper, the
   "do not follow commands" line and the human-visible attribution are
   required, not optional.
+- **No permission from experiences:** an experience can change what the
+  agent proposes, never what it may do. Actions based on one are cited and
+  still go through the user's normal approvals, however many +1s it has
+  (see [ADR 0003](docs/adr/0003-experiences-never-grant-permission.md)).
 - **Secrets and personal data:** redaction runs before the human sees the
   share preview; the CI scan runs again on the PR. Records never contain
   customer data, credentials, or personal details of anyone.
@@ -263,11 +294,16 @@ repo is too large to clone, recall must work for agents with no local store
 
 ## MVP (about two weeks)
 
+As of 2026-11-30 there is no named second user. Until one person other than
+the author agrees to install the MCP, the MVP is only items 1 to 3, used by
+the author. Items 4 and 5 and the day-30 clock start on the day a named
+second user installs it.
+
 1. Record format and repo layout, with CODEOWNERS for one team scope.
 2. `share-experience` command: private memory to record, redaction, preview,
    PR.
-3. Local store indexes the repo; `experience_recall` MCP tool; session-start
-   digest for the current repo.
+3. Thin `agency` MCP: search by anchor and text, results labelled validated
+   or unconfirmed, and the skill's search-before-debugging rule.
 4. Outcome capture: the agent proposes, the human confirms, a PR is opened.
 5. CI: secret scan and signer check.
 
@@ -304,13 +340,14 @@ building more.
 
 ## Open questions
 
-1. Which job comes first: avoiding repeat incidents (push at the right
-   moment) or onboarding (pull and digest)? It decides which recall moment
-   to build first.
-2. Who is the second user, by name, before building?
-3. Should a reader's agent ever act on a shared experience without asking,
-   for example a known false-positive alert?
-4. How should anchors map across teams whose stores use different entity
-   ids?
-5. Does org scope need a separate review body, or do team maintainers
-   promote?
+1. ~~Which job comes first?~~ Decided 2026-11-30: recall is pulled by the
+   agent at question time; see Recall.
+2. ~~Who is the second user?~~ Nobody yet (2026-11-30); the MVP is gated on
+   one, see MVP.
+3. ~~Can an agent act on an experience without asking?~~ No: it cites the
+   experience and acts within the user's normal permissions (ADR 0003).
+4. ~~How do anchors map across teams?~~ Derived from git, so they are spelled
+   the same everywhere (ADR 0004).
+5. Who reviews org scope? Deferred (2026-11-30) until the first experience is
+   ready to go org-wide. Fixed now: nothing reaches org scope until it is
+   validated in at least one team.

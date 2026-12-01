@@ -168,6 +168,9 @@ Acceptance:
   - a denylist entry with one letter escaped, also as a mapping key;
   - an escaped fake key in an experience with CRLF line endings, and in
     one with a trailing space after the first `---`;
+  - a fake generic token under an escaped key `"k\x65y"` nested in
+    `public:` in a file no schema covers (a dotted `public.key` line
+    would match gitleaks' allowlist and scan clean);
   - an escaped fake key in the `note` of a one-line flow-style outcome,
     reported as `note` (line numbers come from the decoded text, not the
     file).

@@ -242,15 +242,22 @@ reported. So the raw-bytes pass stays, and a decoded pass is added:
   `1.2345678901e10` all decode to `12345678901`, which loses the leading
   zero of the account id `012345678901`, so with 8.30.1 neither pass
   found it. Large integers also lose digits in JavaScript.
-- **Every scalar, keys too.** The pass writes one line per scalar value,
-  in document order: the dotted path of decoded keys (list items by
-  index), `: `, then the decoded value. A string is written as decoded,
-  including any line breaks. Another scalar is written as it appears in
-  the file, which the rule above makes equal to its value, and a null as
-  an empty value. An empty mapping or sequence is written as `{}` or
-  `[]`, so its key still appears. Every key therefore appears in some
-  path, and the `key: value` shape lets gitleaks rules that need a key
-  name match. Line numbers come from this text, not from the file.
+- **Every scalar, keys too.** The pass writes the decoded document in
+  order, one entry per line:
+  - a key whose value is a scalar: `<key>: <value>`;
+  - a key whose value is a mapping or sequence: `<key>:`, or `<key>: {}`
+    or `<key>: []` when it is empty;
+  - a list item: `<nearest key>: <item>`.
+
+  Each line carries only its own key, never the path above it, so the
+  `key: value` shape lets gitleaks rules that need a key name match as
+  they would on a plain file. A dotted path is not used: gitleaks 8.30.1
+  allowlists `public[_.-]?key`, so `public.key: <token>` scanned clean
+  where `key: <token>` was found. The gate keeps each line's key path
+  aside to report findings. A string is written as decoded, including
+  any line breaks. Another scalar is written as it appears in the file,
+  which the rule above makes equal to its value, and a null as an empty
+  value. Line numbers come from this text, not from the file.
 - **Same gate.** That text is scanned exactly as a file is: the leading
   newline, the size cap, the canary, regular-file stdin, both gitleaks
   passes and the denylist when CI has it. A finding names the file and

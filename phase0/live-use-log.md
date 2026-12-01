@@ -16,13 +16,14 @@ teammate asks to keep using it.**
 - **Existed**: a report in the store matched the incident (judged after the
   fact by the author and the teammate together, with the overlap screen's
   definition of a match).
-- **Found**: the agent searched the store on its own and opened or quoted
-  that report. Being told to look does not count.
-- **Helped**: the report changed what happened for the better: correct
-  diagnosis sooner, a dead end avoided, or a fix that worked. Write what it
-  changed.
-- If a report misled the agent, mark it in the last column; one such case
-  is reason to stop and review that report.
+- **Found**: the agent, or the teammate on their own, searched the store
+  and opened or quoted that report. Being pointed at it by the author does
+  not count. Write who found it (agent / teammate).
+- **Helped**: only for a found report: it changed what happened for the
+  better: correct diagnosis sooner, a dead end avoided, or a fix that
+  worked. Write what it changed.
+- If a report misled the agent, mark it in the last column; stop using
+  that report and review it. This does not change the live gate.
 - New experiences written during the test are fine, but go through the
   same secret check, and only count as "existed" for incidents after they
   were added to the store.
@@ -57,6 +58,6 @@ none gets one row saying "none".
 | Found (of existed) | |
 | Helped | |
 | Misled | |
-| Cross-repo existed-but-not-found (would a `dep:` anchor have caught it?) | |
-| Teammate asks to keep using it? (their words, date) | |
+| Cross-repo existed-but-not-found (would a `dep:` anchor have caught it?); advisory, and the only `dep:` evidence when the replay was skipped | |
+| Teammate asks to keep using it? Ask once, at the end, with the neutral question "Do you want to keep the store and the AGENTS.md line?" and write their words verbatim, with the date | |
 | **Outcome** (pass / fail) | |

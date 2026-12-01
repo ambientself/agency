@@ -37,6 +37,6 @@ holiday, which leaves little slack: a later start must still finish by
 ## Decisions recorded at the end
 
 - [ ] Phase 0 passed / stopped (date, step)
-- [ ] `dep:` anchor in Phase 1: yes / no (from the replay's and live log's
-      cross-repo misses)
+- [ ] `dep:` anchor in Phase 1: yes / no (from the replay's cross-repo
+      misses; the live log's only if the replay was skipped)
 - [ ] teammate's words on keeping it

@@ -16,14 +16,16 @@ use (e) with the bar raised to 3 helped. 2 or more: go to blind replay (d).**
    ids or internal hostnames.
 3. Fix the list (commit it, or send it and keep the timestamp) **before**
    anyone compares it with the experiences. No edits afterwards.
-4. Then the author, with a second person if one is available, marks each
-   incident against the experiences. An incident **matches** a report when
-   all of these hold:
-   - its symptoms are the same error or alert (allowing for volatile
-     tokens);
+4. Then the author and the teammate judge each incident against the
+   experiences together. An incident **matches** a report when both hold:
    - the report's `applies_when` held for the incident, as far as the
      teammate can tell;
-   - the report's "What to do" would have fixed it or saved real time.
+   - the report's cause is the incident's cause, and its "What to do"
+     would have fixed it or saved real time.
+
+   Matching symptom text is supporting evidence, not a requirement: the
+   teammate may no longer have the exact error. If the two judges disagree,
+   it is not a match.
 
    Near misses (same area, different cause) are **not** matches. Mark them
    so they can serve as distractors.

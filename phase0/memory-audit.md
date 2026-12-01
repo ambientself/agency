@@ -18,8 +18,8 @@ Phase 0" step a, [ADR 0005](../docs/adr/0005-demand-test-before-code.md) and
 
 If a memory is both, split it: the standing part goes to the repo, the
 conditional part becomes an experience. When unsure between S and E, ask:
-"would this still be true and useful in a year without any change
-elsewhere?" Yes is S.
+"does it concern exactly one repo, and would it still be true and useful
+in a year without any change elsewhere?" Yes to both is S.
 
 ## Worksheet
 

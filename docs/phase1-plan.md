@@ -103,12 +103,22 @@ Acceptance:
   - `allowlist.regexes` as a dotted key inside a rule;
   - `[[RULES.ALLOWLISTS]]`;
   - a key written with a `\u` escape (`"\u0061llowlists"`);
-  - `entropy` or `path` in a rule;
+  - `entropy`, `path`, `required` or `skipReport` in a rule, and an
+    unknown key;
   - a duplicate key;
+  - a second rule reusing `agency-email` as its `id`, with a regex that
+    matches only the canary;
+  - `keywords` that is not an array of strings, or `secretGroup` that is
+    not an integer;
   - a file that does not parse.
-- With the rules-only check removed in a test build, the per-rule
-  allowlist lets the planted email through while every canary rule still
-  reports; the real build blocks it.
+- In a test build that passes the store's file to gitleaks unchanged (no
+  check, no rewrite), the per-rule allowlist and the duplicate `id` each
+  let the planted email through while every canary rule still reports;
+  the real build blocks both.
+- The written config is safe: a rule whose `regex` contains `'''` and
+  `"""` followed by an injected `[[allowlists]]` for the planted email
+  either blocks or still reports the email, and the written file parses
+  back to the accepted values.
 - gitleaks never gets the store's file: a stand-in gitleaks records its
   `--config`, which must be a file the gate wrote, holding only the
   allowed keys. Real gitleaks gives the same findings with that file as
@@ -120,8 +130,9 @@ Acceptance:
   `GITLEAKS_CONFIG` pointing at a permissive config change nothing.
 - Canary: a stand-in gitleaks that reports the pinned version and finds
   nothing blocks; a `patterns.toml` with one canary rule renamed blocks;
-  each blocks as "not fully scanned", not as clean. A gate build that
-  skips the `extend` check still blocks `extend.useDefault = true`,
+  each blocks as "not fully scanned", not as clean. A test build that
+  passes the store's file to gitleaks unchanged still blocks
+  `extend.useDefault = true`,
   because the `canary.false` email goes missing.
 - Size cap: the cap is computed from gitleaks' 100,000-byte chunk and the
   canary size (99,844 bytes with the Phase 0 canary). A file one byte over
@@ -238,12 +249,17 @@ Acceptance:
   - a symlink to a directory;
   - a submodule;
   - a 2 MB file (over the cap, refused from the tree's `size` before
-    download).
+    download);
+  - a renamed and edited file whose new content holds a fake key, found
+    by its head path and SHA.
+  A PR that removes a file passes without fetching a head blob for it.
   Against a local fake GitHub API, these fail the check too: a
   `truncated` tree, a tree entry missing for a listed file, a SHA that
   differs between the compare and the tree, a blob whose decoded length
-  differs from `size`, and a blob whose bytes do not hash to its SHA. A
-  code search shows no call to `/contents/` in the `ci` code.
+  differs from `size`, a blob whose bytes do not hash to its SHA, a null
+  `sha` for a file that is not `removed`, a 403 on a blob, and entries
+  with status `copied` or `changed` that hold a fake key. A code search
+  shows no call to `/contents/` in the modules `agency ci` loads.
 - No job checks out or runs PR content; the top-level `permissions` is
   `{}`; `npx` runs outside the checkout.
 - Every end-to-end rejection from ADR 0011's test strategy holds on the

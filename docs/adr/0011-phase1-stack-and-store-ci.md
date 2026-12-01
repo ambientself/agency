@@ -108,7 +108,12 @@ findings:
 So the gate parses the file with `smol-toml` and accepts exactly these
 keys: a top-level `title` and `rules` (written `[[rules]]`), and in each
 rule `id`, `description`, `regex`, `secretGroup` and `keywords`. `id` and
-`regex` are required strings. Keys are compared exactly as decoded, so a
+`regex` are required strings, `description` must be a string,
+`secretGroup` an integer and `keywords` an array of strings; any other
+value type blocks. Each `id` must be unique. gitleaks keeps the last rule
+with a given id, so with 8.30.1 a second `agency-email` whose regex
+matches only the canary replaced the real rule while every canary rule
+still reported. Keys are compared exactly as decoded, so a
 key in another letter case (which gitleaks would accept, since it ignores
 case) is refused, and so is any escaped spelling of a banned key. Any
 other key blocks, in any TOML spelling (table, dotted key or inline
@@ -122,12 +127,20 @@ table). That covers:
   with no path on stdin, silence the rule.
 
 A file that does not parse, or has a duplicate key, also blocks. The gate
-then writes a fresh config from the parsed values and passes that file to
-gitleaks, never the store's file. So gitleaks reads only what the check
-accepted, even where `smol-toml` and gitleaks' TOML parser would read the
+then writes a fresh config from the parsed values with `smol-toml`'s
+`stringify`, never by pasting values into TOML text. Pasted into a
+`'''` string, a `regex` that contains `'''` can inject an
+`[[allowlists]]`; with 8.30.1 that hid a planted email. The gate parses
+the written file again and blocks unless it equals the accepted values.
+It passes that file to gitleaks, never the store's file. So gitleaks
+reads only what the check accepted, even where `smol-toml` and gitleaks' TOML parser would read the
 store's file differently. CI applies the same check. The global allowlist
 therefore applies only to gitleaks' own rules, as gitleaks ships them, and
 its path entries never match, because stdin input has no path.
+
+The canary shows that each rule fires, not what it covers. A change that
+narrows a rule's `regex` is caught only by CODEOWNER review of
+`patterns.toml` on the default branch.
 
 Neither pass accepts an override. Each pass gets an explicit `--config`,
 `--ignore-gitleaks-allow`, a `--gitleaks-ignore-path` pointing at an
@@ -212,7 +225,7 @@ scan the wrong bytes:
   `GET /git/trees/{tree sha}?recursive=1`, which must not be `truncated`.
   - Each listed file that is not `removed` must have an entry there with
     type `blob`, mode `100644` or `100755`, and the SHA the compare
-    lists.
+    lists. A missing or null `sha` in the compare fails.
   - These fail the check: a symlink (`120000`), a submodule (`160000`), a
     missing entry, a SHA mismatch, and a `size` over the gate's cap.
 - **Bytes come from the blob.** The job reads each file with
@@ -220,6 +233,8 @@ scan the wrong bytes:
   equal the tree's `size`, and the git blob hash of the bytes
   (SHA-1 of `blob <length>\0` and the bytes) must equal the SHA.
   Otherwise the check fails.
+- **Any read error fails.** An error, timeout or non-2xx response from
+  the compare, commit, tree or a blob fails the checks.
   - The contents API is not used. For a symlink to a file it returns the
     target's content and reports type `file`, which was checked on a
     public repo. For a file over 1 MB it returns no content.
@@ -642,6 +657,9 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   public npm package exposes the code anyway. Store repos stay private.
 - **The npm package is `@ambientself/agency`** (decided by the user,
   2026-12-01).
+- Store PRs must change fewer than 300 files, and a store's
+  `patterns.toml` holds rules only, with no allowlist: a false positive is
+  reworded, not allowlisted.
 - Manual steps for the user: make the tool repo public, set up the
   `@ambientself` npm scope with trusted publishing from this repo's
   release workflow, and create the App, environment and ruleset for each

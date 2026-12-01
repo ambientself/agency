@@ -1,0 +1,45 @@
+# Generic patterns for the Phase 0 secret check (gitleaks config format).
+#
+# This extends gitleaks' built-in rules with the generic shapes DESIGN.md
+# lists for .agency/patterns.toml: account ids, ARNs, internal domain and
+# CIDR shapes, and emails. Customer names and other sensitive literals do
+# not belong here; they go in the separately supplied denylist.
+#
+# Changes to this file need review, like the store's patterns later.
+
+title = "agency phase0 generic patterns"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "agency-aws-arn"
+description = "AWS ARN"
+regex = '''\barn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]{0,12}:[^\s"'<>`]+'''
+keywords = ["arn:aws"]
+
+[[rules]]
+id = "agency-aws-account-id"
+description = "12-digit AWS account id"
+regex = '''(?:^|[^0-9A-Za-z_.-])([0-9]{12})(?:[^0-9A-Za-z_-]|$)'''
+secretGroup = 1
+
+[[rules]]
+id = "agency-email"
+description = "Email address"
+regex = '''\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b'''
+keywords = ["@"]
+  [[rules.allowlists]]
+  description = "git SSH remotes are not personal addresses"
+  regexTarget = "match"
+  regexes = ['''^git@''']
+
+[[rules]]
+id = "agency-private-ipv4"
+description = "Private, shared or link-local IPv4 address or CIDR"
+regex = '''\b(?:10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}|169\.254\.[0-9]{1,3}\.[0-9]{1,3})(?:/[0-9]{1,2})?\b'''
+
+[[rules]]
+id = "agency-internal-domain"
+description = "Internal host name shape"
+regex = '''(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:internal|corp|intranet|lan|local|private|localdomain)\b'''

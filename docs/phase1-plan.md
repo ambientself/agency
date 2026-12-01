@@ -82,8 +82,10 @@ Pinned gitleaks download with compiled-in checksums; two gitleaks passes
 checked and re-written, alone); the
 UTF-8 check, size cap and per-scan canary; denylist; fail-closed rules
 and redacted findings, exactly as ADR 0011 states. It ports the approach
-of `phase0/secret-check.sh` and the cases of its self-test. Exposed as
-`agency gate <file>` for Phase 0-style manual use as well.
+of `phase0/secret-check.sh` and the cases of its self-test. The decoded
+YAML pass from ADR 0011, built on the MCP's own frontmatter and outcome
+parser. Exposed as `agency gate <file>` for Phase 0-style manual use as
+well; on a store file it runs the raw and the decoded pass.
 
 Depends on: 1.1.
 
@@ -154,6 +156,26 @@ Acceptance:
   planted key or block, and never pass clean. With the leading newline
   removed in a test build, the `%PDF` case still blocks, through the
   canary.
+- Decoded YAML pass: each case below scans clean as raw bytes and must
+  be found by the decoded pass, with the file and key path named:
+  - a fake AWS key written with a `\x`, a `\u` and a `\U` escape;
+  - a key split across escaped and literal characters (`"AKIA\x51…"`);
+  - a key split by an escaped line break in a double-quoted string;
+  - an email written with `\x40`;
+  - a fake key used as a mapping key (in an outcome's `context.deps`);
+  - a 12-digit account id written as a hex integer;
+  - a denylist entry with one letter escaped.
+- Controls: a fake key in a folded (`>`) and in a literal (`|`) scalar
+  is found by both passes. A clean experience and a clean outcome pass.
+- The decoded pass fails closed on a parse error, a duplicate key, a
+  tag (`!!str` and a local `!x`), an anchor, an alias, a merge key, a
+  complex or non-string key, and a mapping or sequence where the schema
+  allows only a scalar (for example `title: { a: b }`). Decoded text over
+  the cap blocks, and a stand-in gitleaks that finds nothing blocks
+  through the canary.
+- The decoded pass and the MCP read the same values: for every
+  `spec/rev-vectors.json` input that parses, each decoded field the MCP
+  returns appears verbatim in the decoded text.
 - A separate test shows the matched text appears in no output or log.
 - Passes clean text with no network access when the binary is cached.
 
@@ -238,6 +260,13 @@ Acceptance:
   file that is not UTF-8 text; a file over the cap; a PR that adds
   `extend` (any spelling from 1.3) or any allowlist form from 1.3 to
   `.agency/patterns.toml`. A clean experience passes.
+- `agency/scan` runs the decoded YAML pass as well as the raw pass. On
+  the scratch store, these fail `agency/scan`: an experience whose
+  `symptoms` hold a fake key written as `"\x41KIA…"`; an outcome whose
+  `note` holds an email written with `\x40`; an outcome with a fake key
+  as a `context.deps` key; and an experience with an anchor and alias.
+  Each passes the raw pass alone, and the check names the file and key
+  path.
 - The file list fails closed at 300: a scratch PR with 300 files fails
   all four checks with "too many files; split the PR". A PR with 299
   clean experiences passes `agency/scan`. A fake compare with no `files`

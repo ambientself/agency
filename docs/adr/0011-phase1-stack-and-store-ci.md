@@ -206,7 +206,46 @@ compare is not `removed` to the gate on stdin, with the bytes read as
 described below, so no file name (`.svg`, `node_modules/`) changes the
 result. A file that is not UTF-8 text, is over the cap or fails the canary
 fails the check. So does a PR whose `.agency/patterns.toml` is not rules
-only. The denylist is never in the store, so CI also uses it only if the
+only.
+
+`agency/scan` also scans the decoded YAML, so CI checks the same text the
+MCP and the local gate see. The raw bytes alone are not enough: YAML
+escapes decode to text that is not in the file. With gitleaks 8.30.1, a
+fake AWS key written as `"\x41KIA…"`, `"\U00000041KIA…"` or
+`"AKIA\x51…"`, a key split by an escaped line break (`\` at the end of
+a line in a double-quoted string), an email written with `\x40`, a fake
+key used as a mapping key, and a 12-digit account id written as a hex
+integer all scanned clean as raw bytes, while every canary rule still
+reported. So the raw-bytes pass stays, and a decoded pass is added:
+
+- **Which files.** Every changed file whose name ends in `.yaml` or
+  `.yml` (outcomes and `aliases.yaml`), and the frontmatter of every
+  changed `.md` file whose first line is `---` (experiences and
+  `retired/`).
+- **Same parser as the MCP.** The pass uses the MCP's own parsing code:
+  `yaml` 2.9.1 with steps 1, 2, 4 and 5 of the `rev` parsing rules below
+  (step 3 too for `.md` files). A parse error, a duplicate key, a tag, an
+  anchor, an alias, a merge key, a key that is not a string, and a mapping
+  or sequence where the file's schema allows only a scalar each fail the
+  check. A file no schema covers fails on any parse error, duplicate key,
+  tag, anchor, alias or merge key.
+- **Every scalar, keys too.** The pass writes one line per scalar value,
+  in document order: the dotted path of decoded keys (list items by
+  index), `: `, then the decoded value. A string is written as decoded,
+  including any line breaks. Another scalar is written in its canonical
+  form: an integer in decimal (so `0x…` and `0o…` are expanded), a float,
+  `true`, `false` or `null`. Every key appears in some path, and the
+  `key: value` shape lets gitleaks rules that need a key name match.
+- **Same gate.** That text is scanned exactly as a file is: the leading
+  newline, the size cap, the canary, regular-file stdin, both gitleaks
+  passes and the denylist when CI has it. A finding names the file and
+  the key path, never the matched text. Over the cap, a missing canary
+  rule or a gitleaks error fails the check.
+
+The markdown body after the frontmatter is not decoded, so the raw pass
+covers it as it is read.
+
+The denylist is never in the store, so CI also uses it only if the
 `agency` environment has an `AGENCY_DENYLIST` secret. The rule that a
 missing denylist blocks applies to the local gate, not to CI.
 
@@ -560,7 +599,8 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   `patterns.toml` that is not rules only (each `extend` and allowlist
   form), input gitleaks sniffs as binary, a file
   over the cap, a key split at the chunk boundary, and a stand-in gitleaks
-  that reports the pinned version and finds nothing. A separate check
+  that reports the pinned version and finds nothing. The decoded YAML
+  pass has its own cases (ticket 1.3). A separate check
   asserts that the matched text never appears in any output.
 - **Ranking replay.** The Phase 0 seed experiences and the teammate's
   labelled incidents, used with consent and after the secret gate, form a
@@ -611,6 +651,10 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   and hides them (an email containing `false`, any `.svg` path), which
   breaks ADR 0010's fail-closed gate. Two passes cost one more gitleaks run
   per file.
+- **Banning YAML escapes in the schema instead of scanning decoded
+  values.** Rejected by the user (2026-12-01): a scan of the decoded text
+  checks what readers see whatever the encoding, while a ban must list
+  every encoding that changes the text.
 - **Reviewed allowlists in `.agency/patterns.toml`.** Rejected: an
   allowlist hides findings the canary cannot see, and under ADR 0010 a
   false positive costs a rewording, not an exception.

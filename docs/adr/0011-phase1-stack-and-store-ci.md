@@ -90,18 +90,21 @@ in two passes, the way the Phase 0 check (`phase0/secret-check.sh`) does:
    `git show origin/HEAD:.agency/patterns.toml` so it always comes from
    the default branch.
 
-`patterns.toml` must not have an `[extend]` table. A config that extends
+`patterns.toml` must not have an `extend` key in any TOML spelling: an
+`[extend]` table, a dotted key (`extend.useDefault`), an inline table, or
+any letter case (gitleaks ignores key case). A config that extends
 gitleaks' default also takes gitleaks' global allowlist, which then hides
 the agency rules: with gitleaks 8.30.1, an email address that contains
 `false` (the allowlist regex `(?i)^true|false|null$`) and any file whose
 path ends in `.svg` pass clean. The gate blocks on a `patterns.toml` with
-`[extend]`, and so does CI. The global allowlist therefore applies only to
+`extend`, and so does CI. The global allowlist therefore applies only to
 gitleaks' own rules, as gitleaks ships them, and its path entries never
 match, because stdin input has no path.
 
 Neither pass accepts an override. Each pass gets an explicit `--config`,
-`--ignore-gitleaks-allow` and a `--gitleaks-ignore-path` pointing at an
-empty directory, and runs with `GITLEAKS_CONFIG` and `GITLEAKS_CONFIG_TOML`
+`--ignore-gitleaks-allow`, a `--gitleaks-ignore-path` pointing at an
+empty directory and `--exit-code 99` (gitleaks exits 1 for both findings
+and errors), and runs with `GITLEAKS_CONFIG` and `GITLEAKS_CONFIG_TOML`
 unset. So no `gitleaks:allow` comment, `.gitleaksignore` file or config in
 the environment changes the result.
 
@@ -115,8 +118,9 @@ each pass scanned all of it, as Phase 0 does:
   way. The scanned input is a leading newline, the text, a newline if the
   text lacks one, a blank line and the canary. It must fit in one chunk,
   so a file over 100,000 − 3 − (canary size) bytes blocks. That is 99,844
-  bytes with the Phase 0 canary. The cap belongs to the pinned version,
-  and a gitleaks upgrade re-checks it.
+  bytes with a 153-byte canary like Phase 0's. The cap counts bytes, not
+  characters. It belongs to the pinned version, and a gitleaks upgrade
+  re-checks it.
 - **Stdin is a regular file, never a pipe.** gitleaks ends a chunk at
   whatever one read returns, so a pipe that delivers the input in two
   writes splits it even under the cap. gitleaks 8.30.1 then misses a fake
@@ -131,7 +135,10 @@ each pass scanned all of it, as Phase 0 does:
   offsets. The leading newline moves text off offset 0. The gate also
   appends a canary built at run time from fake values: one for the
   built-in `aws-access-token` rule and one for each of the five rules in
-  the template's `patterns.toml`. Each pass must report every one of its
+  the template's `patterns.toml`. Unlike Phase 0's, the canary's email
+  contains `false` (`canary.false@example.com`, the same length as Phase
+  0's `canary.check`), so a default allowlist that reaches the agency
+  rules by any route removes it. Each pass must report every one of its
   canary rules on a line after the text. If one is missing, gitleaks did
   not scan the whole input, or the binary or the config is broken, so the
   gate blocks. A `patterns.toml` that drops or renames one of those rules
@@ -142,21 +149,22 @@ The denylist comes from `--denylist` (default
 `$XDG_CONFIG_HOME/agency/denylist.txt`) and is matched in-process as
 case-insensitive literals. These all block: a finding, a scanner error, a
 checksum mismatch, a missing or unreadable denylist, a `patterns.toml`
-with `[extend]`, a file that is not UTF-8 text or is over the cap, a
-missing canary rule, and any exit that is not "findings" (the canary
-always gives findings). Findings report the rule, the field and the line,
-never the matched text
+with `extend`, a file that is not UTF-8 text or is over the cap, a
+missing canary rule, a missing report, and any exit other than 99 (the
+canary always gives findings). Findings report the rule, the field and
+the line, never the matched text
 ([ADR 0010](0010-local-secret-gate-blocks-before-push.md)). The gate scans
 every string a write tool sends. The PR title, PR body, branch name and
 commit message are built only from fixed text and the experience id, so
 contributor text reaches GitHub only in the scanned file.
 
 Store CI re-scans with the same code, binary, checksum table and
-`patterns.toml`. `agency/scan` passes each file the PR adds, modifies or
-renames, as it is at the head SHA, to the gate on stdin, so no file name (`.svg`, `node_modules/`)
-changes the result. A file that is not UTF-8 text, is over the cap or
-fails the canary fails the check. So does a PR whose
-`.agency/patterns.toml` has `[extend]`. The denylist is never in the
+`patterns.toml`. `agency/scan` passes every file whose status in the
+compare is not `removed`, as it is at the head SHA, to the gate on stdin,
+so no file name (`.svg`, `node_modules/`) changes the result. A file
+that is not UTF-8 text, is over the cap or fails the canary fails the
+check. So does a PR whose
+`.agency/patterns.toml` has `extend`. The denylist is never in the
 store, so CI also uses it only if the `agency` environment has an
 `AGENCY_DENYLIST` secret. The rule that a missing denylist blocks applies
 to the local gate, not to CI.
@@ -476,7 +484,7 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   `patterns.toml` that will not load: each must block. They also port the
   Phase 0 self-test cases (`phase0/secret-check-selftest.sh`): an email
   containing `false`, a key in text submitted as an `.svg`, a
-  `patterns.toml` with `[extend]`, input gitleaks sniffs as binary, a file
+  `patterns.toml` with `extend`, input gitleaks sniffs as binary, a file
   over the cap, a key split at the chunk boundary, and a stand-in gitleaks
   that reports the pinned version and finds nothing. A separate check
   asserts that the matched text never appears in any output.

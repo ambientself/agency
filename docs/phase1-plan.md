@@ -89,7 +89,9 @@ Depends on: 1.1.
 Acceptance:
 - Blocks on: a synthetic secret, a `patterns.toml` hit, a denylist hit, a
   missing denylist, a checksum mismatch, a scanner crash, a
-  `patterns.toml` that has an `[extend]` table.
+  `patterns.toml` with `extend` in each spelling: `[extend]`,
+  `extend.useDefault = true`, `extend = { useDefault = true }`, and
+  `[EXTEND]` with `USEDEFAULT = true`.
 - No default allowlist hides a finding: an email address containing
   `false` blocks with `agency-email`; text with an email and a fake AWS key
   blocks with both rules when the file is named `diagram.svg` or sits under
@@ -97,18 +99,23 @@ Acceptance:
   `GITLEAKS_CONFIG` pointing at a permissive config change nothing.
 - Canary: a stand-in gitleaks that reports the pinned version and finds
   nothing blocks; a `patterns.toml` with one canary rule renamed blocks;
-  each blocks as "not fully scanned", not as clean.
+  each blocks as "not fully scanned", not as clean. A gate build that
+  skips the `extend` check still blocks `extend.useDefault = true`,
+  because the `canary.false` email goes missing.
 - Size cap: the cap is computed from gitleaks' 100,000-byte chunk and the
   canary size (99,844 bytes with the Phase 0 canary). A file one byte over
   it blocks. A fake private key placed across the 100,000-byte boundary
   blocks (by the cap). A fake key at the end of a file exactly at the cap
-  is found.
+  is found, and so is one on the last line of a file with no final
+  newline. A file of multi-byte characters that is under the cap in
+  characters but one byte over it in bytes blocks.
 - Stdin transport: each pass's stdin is a private regular file holding
   the whole staged input. A test asserts the descriptor gitleaks gets is a
   regular file, not a pipe. With a test build that streams the same input
   through a pipe in two writes, a small fake encrypted private key split
   at its header's blank line is missed while the canary still reports;
-  the real build finds it.
+  the real build finds it. So does a fake AWS key on a long line near
+  byte 90,000 with no blank line nearby.
 - Binary sniffing fails closed: a file with a NUL byte or invalid UTF-8
   blocks before gitleaks runs. Text that starts with `%PDF`, and the tar,
   DICOM and ISO cases from the Phase 0 self-test, either report the
@@ -192,12 +199,13 @@ Depends on: 1.1, 1.3.
 
 Acceptance:
 - `actionlint` and `zizmor` are clean.
-- `agency/scan` runs the 1.3 gate on each added, modified or renamed file
-  at the head SHA, on stdin from a regular file. On the scratch store, these fail
-  `agency/scan`: an experience with an email containing `false`; a PR that
-  adds `diagram.svg` with a fake key; a file that is not UTF-8 text; a
-  file over the cap; a PR that adds `[extend]` to
-  `.agency/patterns.toml`. A clean experience passes.
+- `agency/scan` runs the 1.3 gate on every file whose compare status is
+  not `removed`, at the head SHA, on stdin from a regular file. On the
+  scratch store, these fail `agency/scan`: an experience with an email
+  containing `false`; a PR that adds `diagram.svg` with a fake key; a
+  file that is not UTF-8 text; a file over the cap; a PR that adds
+  `extend` (any spelling from 1.3) to `.agency/patterns.toml`. A clean
+  experience passes.
 - No job checks out or runs PR content; the top-level `permissions` is
   `{}`; `npx` runs outside the checkout.
 - Every end-to-end rejection from ADR 0011's test strategy holds on the

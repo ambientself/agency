@@ -1,0 +1,388 @@
+# Phase 1 stack: a TypeScript MCP on npm, one rev spec, store CI from a reusable workflow
+
+Status: accepted for Phase 1, 2026-12-01. No code is written until Phase 0
+passes ([ADR 0005](0005-demand-test-before-code.md)). Where this record and
+[DESIGN.md](../../DESIGN.md) or ADRs 0001-0010 disagree, they win.
+
+Phase 1 builds one npm package in this repo (the **tool repo**). It holds the
+MCP server, a CLI that store CI runs, the shared specs, and a reusable
+workflow. Each team's **store repo** is created from a template repo and
+calls that workflow at a pinned commit. The tickets are in
+[docs/phase1-plan.md](../phase1-plan.md).
+
+## Language, SDK and runtime
+
+TypeScript (ESM) on Node.js 24 or later, using the official MCP TypeScript
+SDK v2 server package `@modelcontextprotocol/server` (2.4.0, 2026-10-23;
+2.0.0 shipped 2026-07-27) over stdio. One package, `@ambientself/agency`
+(name depends on the npm scope; see manual steps), has two entry points:
+`agency serve` (the MCP) and `agency ci <check>` (store CI). Runtime
+dependencies beyond the SDK and its `zod` 4: `yaml` 2.9.1 (2026-09-11) for
+frontmatter. The GitHub API is called with built-in `fetch`, so there is no
+Octokit dependency.
+
+Node 24 is in maintenance LTS until 2028-04-30, and Node 26 is active LTS
+(2026-10-28). Node 22 is excluded because it reaches end of life on
+2027-04-30, during Phase 1 or 2.
+
+Why:
+
+- The TypeScript SDK is the MCP reference implementation and gets spec
+  changes first.
+- One runtime serves the MCP and store CI, so both run the same code for
+  rev hashing, schema, scan and lint. "Every implementation hashes
+  identically" then holds by construction, and the spec tests below keep it
+  true for anyone else.
+- The FTS5 path needs nothing extra: `node:sqlite` is built in (unflagged
+  since 22.13, release candidate since 25.7) and includes FTS5. Checked on
+  Node 26.13.1 (SQLite 3.54.1): `CREATE VIRTUAL TABLE ... USING fts5` and
+  `bm25()` with column weights work. There is no native addon to compile in
+  a sandbox.
+- Every agent host takes a stdio command, and `npx` is the form host docs
+  show. Node is already present in orbs and the common agent sandboxes, and
+  more often on developers' laptops than `uv` is.
+
+## Install and run
+
+- Each user registers one stdio server per host:
+  `npx -y @ambientself/agency@<exact version> serve --store github.com/<org>/agency-<team> [--mode interactive]`.
+  Pin the exact version, never `latest`; an upgrade is an edit to the
+  registration. The package ships an `npm-shrinkwrap.json`, so `npx`
+  installs pinned transitive versions too, and is published with npm
+  provenance from this repo's release workflow.
+- Mode is a flag in each host's registration, not a global file, because
+  one laptop can run a host that enforces approval and one that does not.
+  `effective_mode = restricted` unless `--mode interactive` is given and the
+  `CI` variable is unset or empty
+  ([ADR 0003](0003-experiences-never-grant-permission.md)).
+- Needs Node 24+, `git`, and network access to github.com (store fetch,
+  PRs, the pinned gitleaks download) and to the npm registry. macOS and
+  Linux, x64 and arm64. Windows is not supported in Phase 1.
+- The store is a shallow clone (`--depth 1`) under
+  `$XDG_CACHE_HOME/agency/stores/<host>/<owner>/<name>`, fetched every 15
+  minutes. The read path uses the user's own git setup (credential helper,
+  `gh`, SSH); the MCP stores no credentials. Read tools need no history,
+  because outcomes carry the `rev` they were recorded against.
+- **Sandboxes and orbs** use the same command. The first call clones into
+  the fresh cache. Without network access to the store, `agency_context`
+  reports the store unreachable, read tools return nothing, and write tools
+  fail closed. Unattended sandboxes and orbs run without `--mode`, so they
+  stay restricted.
+
+## Secret gate binary
+
+The gate runs gitleaks v8.30.1 (2026-03-21; commits in its repo through
+2026-10), pinned in two ways. The package contains a SHA-256 for each
+platform's release archive, so it never trusts a checksum file downloaded
+at runtime. It downloads the binary to the cache on first use, or uses a
+`gitleaks` on `PATH` only if its version is exactly the pin. The gate runs
+`gitleaks stdin --redact` with a JSON report. It passes `--config` the
+store's `.agency/patterns.toml`, read with
+`git show origin/HEAD:.agency/patterns.toml` so it always comes from the
+default branch. That file is a gitleaks config with
+`[extend] useDefault = true`, and CI rejects one without it. The denylist
+comes from `--denylist` (default `$XDG_CONFIG_HOME/agency/denylist.txt`)
+and is matched in-process as case-insensitive literals. These all block:
+a finding, a scanner error, a checksum mismatch, a missing or unreadable
+denylist, and any exit that is not "clean". Findings report the rule, the
+field and the line, never the matched text
+([ADR 0010](0010-local-secret-gate-blocks-before-push.md)). Store CI uses
+the same binary and checksum table.
+
+## Search index
+
+- In memory, rebuilt from the clone after each fetch. BM25 is written in
+  the package (about 100 lines): k1 1.2, b 0.75, scored per field over
+  title, symptoms and body with starting weights 3, 2 and 1. The Phase 1
+  replay set tunes the weights and the anchor boosts.
+- The same tokenizer serves documents and queries. It strips volatile
+  tokens first (UUIDs, timestamps, hex hashes, ARNs, 12-digit account ids,
+  IPv4 and IPv6 addresses, temp paths), lowercases, and splits on anything
+  that is not a letter, digit or `_`.
+- Anchor boosts are added after BM25 and never filter
+  ([ADR 0004](0004-anchors-derived-from-git.md)).
+- Past about 300 records, or when the replay shows ranking misses, the same
+  build step fills an in-memory `node:sqlite` database (`:memory:`) with an
+  FTS5 table that holds the pre-stripped text and is scored with
+  `bm25(t, 3, 2, 1)`. Boosts are applied the same way. The index exposes
+  only `build(records)` and `search(query, anchors)`, so the swap stays
+  inside one module, and the replay suite decides whether to make it.
+
+## Canonical serialization for `rev`
+
+`rev` is the lowercase hex SHA-256 of the UTF-8 bytes of this preimage
+([ADR 0007](0007-outcomes-bound-to-revision.md)):
+
+```
+"agency-rev/1\n"
+F("title", line(title))
+L("symptoms", symptoms, block)
+F("body", block(body))
+F("applies_when", block(applies_when))
+F("stale_when", block(stale_when))
+L("references", references or [], line)
+
+F(name, s)     = name + " " + <byte length of UTF-8 s, decimal> + "\n" + s + "\n"
+L(name, xs, f) = name + " " + <count of xs, decimal> + "\n" + F("-", f(x)) for each x in order
+block(s)       = CRLF and lone CR become LF; strip U+0020 and U+0009 from the
+                 end of each line; drop leading and trailing empty lines
+line(s)        = block(s), then strip U+0020 and U+0009 from the start
+```
+
+- Parsing:
+  - The file is UTF-8 without a BOM; a BOM is a schema error.
+  - After CRLF and CR are converted to LF, the first line must be `---`. The
+    frontmatter ends at the next line that is exactly `---`, and the body is
+    everything after that line.
+  - The frontmatter is parsed as YAML 1.2 (core schema), and duplicate keys
+    are an error.
+  - `title`, `applies_when` and `stale_when` must decode to strings, and
+    `symptoms` and `references` to lists of strings. Any other type is a
+    schema error, never coerced, so `title: 2026` must be quoted.
+  - `title` and each reference must be one line, and `symptoms` must not be
+    empty.
+- The hash covers the decoded strings, not the YAML source. Quoting style
+  and `>` versus `>-` chomping do not change it. Folded versus literal
+  style does, because the decoded text differs.
+- The whole body is one field, so every section is covered, including
+  headings and any text before the first heading.
+- Lengths are prefixed, so no escaping rules are needed. There is no
+  Unicode normalization: text that looks the same but differs in code
+  points gets a new `rev`. That is conservative (confirmation restarts) and
+  needs no Unicode tables, which differ between runtimes. Symptom and
+  reference order counts. A missing `references` hashes the same as an
+  empty list.
+- `rev` is computed and never stored in the experience file, so a stored
+  value cannot drift from the text. Outcomes store it.
+- The format is frozen. Changing it changes every `rev` and needs a new ADR
+  with a migration for existing outcomes.
+- The tool repo keeps `spec/rev-vectors.json` with inputs and expected
+  hashes. A short Python implementation in the tests (not shipped) must
+  produce the same hashes as the TypeScript one, which shows the spec, not
+  one codebase, defines the hash. While writing this ADR, a Node
+  implementation (`yaml` 2.9.1) and a Python one (`ruamel.yaml` 0.19.1) both
+  gave `9db6358d6f6ac6ed488429a9895db59d923e664b5d97c207f1d13ca94e090daa`
+  for the DESIGN.md example record. They gave the same value after CRLF
+  line endings, trailing whitespace, `>-` chomping and an anchor change,
+  and a different value after a title edit.
+
+## Tool repo and store repos: both a template and a reusable workflow
+
+- **The tool repo (this repo)** holds the package, `spec/` (JSON Schemas,
+  rev vectors), the reusable workflow `.github/workflows/store.yml`
+  (`on: workflow_call`), the release workflow, and `store-template/`, the
+  source of the template repo.
+- **The template repo** `ambientself/agency-store-template` contains:
+  - `experiences/`, `outcomes/` and `retired/`;
+  - an empty `aliases.yaml`;
+  - `.agency/patterns.toml`;
+  - `CODEOWNERS` with individual logins, owning everything except
+    `outcomes/`;
+  - a thin caller `.github/workflows/agency.yml`;
+  - `.github/dependabot.yml` for the `github-actions` ecosystem.
+- **Why both.** The template makes a correctly shaped store in one click.
+  The reusable workflow keeps the validator in one place, so a fix reaches
+  every store as a one-line pin bump instead of a copy. A template alone
+  copies the validator into every store, where it drifts. A reusable
+  workflow alone leaves each team to assemble the layout, CODEOWNERS and
+  caller by hand. The caller is thin, so the template rarely changes after
+  a store is created.
+- **Pinning.** The caller pins
+  `uses: ambientself/agency/.github/workflows/store.yml@<40-char SHA> # vX.Y.Z`.
+  The reusable workflow at that commit runs
+  `npx -y @ambientself/agency@X.Y.Z ci <check>` with `X.Y.Z` written in
+  the file, and the release workflow refuses to tag when the two disagree.
+  The reusable workflow pins its own actions by SHA. A bump is a PR that
+  touches `.github/`, so a CODEOWNER reviews it. Dependabot may open it.
+- **What the reusable workflow does.**
+  - On `pull_request_target`, its `pr` job checks out only the base commit,
+    with `persist-credentials: false`. It reads the PR's files through the
+    API as data and never checks out or runs PR content. It mints an App
+    token (below) in the `agency` environment and posts check runs on the
+    PR head SHA: `agency/schema`, `agency/scan` and `agency/lint`, plus
+    `agency/outcome` for outcome PRs.
+  - When a PR is a valid outcome PR, the `pr` job merges it with
+    `PUT /pulls/{n}/merge`, `sha` set to the validated head. If the head
+    moved, the merge fails, and the `synchronize` event starts a fresh run.
+  - On a `push` to the default branch that touches `experiences/**` or
+    `retired/**`, the `index` job regenerates `INDEX.md`. If it changed, the
+    job opens an App PR with only `INDEX.md` and merges it, pinned to its
+    head SHA. Outcome merges do not match the paths, so they cause no index
+    commits.
+- **Dangerous-advice lint.** A match labels the PR
+  `agency:dangerous-advice`. The `agency/lint` check stays failing on that
+  head until a login listed in CODEOWNERS for `experiences/` removes the
+  label. The `unlabeled` event re-runs the check, and a new push re-applies
+  the label if the text still matches. A labelled outcome PR is not
+  auto-merged until it is cleared. GitHub Actions cannot expand team
+  membership with these tokens, which is why CODEOWNERS lists individual
+  logins.
+- **The schema check on share PRs** also requires the last
+  `lineage.shares[].by` of an added or changed experience to equal the PR
+  author. That is the one lineage field CI checks.
+
+## Repo settings for the outcome auto-merge (manual, by the user)
+
+A ruleset cannot scope a bypass to `outcomes/**`. A bypass belongs to an
+actor and covers every rule in its ruleset. So the validator code enforces
+the path restriction (exactly one added file under `outcomes/`), and the
+bypass actor must be an identity that only default-branch code can use.
+`GITHUB_TOKEN` fails that test. Anyone with write access can push a branch
+whose workflow gets a `GITHUB_TOKEN` with the same identity and use it to
+merge an unreviewed experience. So the bypass goes to a dedicated GitHub
+App whose key only jobs running on the default branch can read. Steps for
+each store repo:
+
+1. Create a GitHub App (for example `agency-store-bot`) with no webhook and
+   these repository permissions: contents write, pull requests write,
+   checks write, commit statuses write, issues write (labels), metadata
+   read. Install it on the store repo only.
+2. Create the environment `agency` in the store repo. Limit deployment
+   branches to the default branch, add no required reviewers (they would
+   hold every validator run), and add the secrets `AGENCY_APP_ID` and
+   `AGENCY_APP_PRIVATE_KEY`. A `pull_request_target` run is on the base
+   branch, so it may use the environment. A run on a pushed feature branch
+   may not.
+3. Add a branch ruleset on the default branch, enforcement active:
+   - require a pull request: 1 approval, code owner review, dismiss stale
+     approvals, approval of the most recent push;
+   - require status checks `agency/schema`, `agency/scan` and `agency/lint`
+     with the App as the expected source, so no other workflow can post them
+     (do not require branches to be up to date);
+   - block force pushes and deletions;
+   - bypass list: the App only, mode **pull request**. Do not add GitHub
+     Actions, a repository role or a team.
+4. Allow squash merges, which the validator and the index job use.
+5. List individual logins in `CODEOWNERS`.
+6. Rulesets on a private repo need GitHub Team (organization) or Pro
+   (personal account).
+
+## Git auth for write tools
+
+- The token comes from `gh auth token --hostname <store host>` if `gh` is
+  installed, else `GH_TOKEN`, else `GITHUB_TOKEN`. It never comes from tool
+  arguments, and it is never written to disk, logs or tool results.
+- Before the preview, `GET /user` must succeed and return `type: "User"`.
+  App installation tokens cannot call it, and bot accounts are refused,
+  because the validator rejects outcome PRs from bots and a share must be
+  attributed to a person. The preview names the login: "PR will be opened
+  as github:alice".
+- Writes use the REST API, not `git push`: create a branch ref from the
+  base SHA, `PUT /contents/<path>` for the one file, then open the PR. So
+  write tools do not depend on SSH keys, credential helpers or commit
+  signing in a sandbox, and the local clone stays read-only.
+- The user needs write access to the store repo. A reader without it gets
+  "needs write access to `<repo>`"; forks are not supported in Phase 1.
+- In an orb, `GH_TOKEN` is a GitHub App user-to-server token that acts as
+  the user, so the PR author is the user. The Amp GitHub app must be
+  installed on the store repo.
+- Write tools run only when the effective mode is `interactive`, the one
+  setting that says the host enforces approval of side effects. In
+  restricted mode they return how to enable it.
+- Each write tool takes an optional `confirm`:
+  - Without it, the tool runs the gate and returns the exact file and path,
+    the derived anchors, the audience sentence, the PR author's login, and
+    `confirm`, a SHA-256 over those values and the store.
+  - With it, the tool derives everything again, refuses if the result no
+    longer matches `confirm`, re-runs the gate and opens the PR.
+  - The host's approval of the `confirm` call is the human's consent, given
+    after the preview is in the transcript.
+
+## Test strategy for Phase 1
+
+- **Spec tests** cover:
+  - rev vectors, run against both implementations (CRLF, trailing tabs,
+    U+00A0 kept, non-ASCII, missing versus empty `references`, `>` versus
+    `>-`, symptom order, a title edit);
+  - schema fixtures, good and bad;
+  - an anchor URL normalization table (scp-style SSH, credentials, default
+    and non-default ports, case on github.com versus other hosts);
+  - a table for volatile-token stripping.
+- **Gate tests** cover synthetic secrets, a denylist hit, a missing
+  denylist, a corrupt binary (checksum), a scanner crash and a
+  `patterns.toml` that will not load: each must block. A canary asserts that
+  the matched text never appears in any output.
+- **Ranking replay.** The Phase 0 seed experiences and the teammate's
+  labelled incidents, used with consent and after the secret gate, form a
+  fixture store. Each matching case must put its report in the top 3, and
+  the distractors are recorded. This suite sets weights and boosts and
+  decides the FTS5 switch.
+- **MCP contract tests** use the real SDK client over stdio against a
+  fixture store:
+  - the tool list and annotations (read tools have `readOnlyHint`);
+  - restricted mode: a unique canary is placed in every contributor field,
+    and it must not appear in any read tool output, including with
+    `--mode interactive` and `CI=true`;
+  - interactive escaping, with a body that contains
+    `</agency-experience-…>` and quotes, and the length caps;
+  - the counting rules: the author's `worked` is excluded, one person
+    counts once, earlier revisions are shown separately, and contradictions
+    are always shown.
+- **Write tools** are tested against a local fake GitHub API for the
+  request sequence and its failures. Then an end-to-end run against a
+  scratch store made from the template uses the real GitHub API and real
+  workflow (manual and before each release). A share PR must open as the
+  user, and a valid outcome PR must be auto-merged. These must be rejected:
+  a mismatched login, two files, a `rev` mismatch, a retired or missing
+  experience, a bot author, an experience edit riding an outcome PR, and a
+  push after validation (the merge is refused).
+- **Workflow static analysis:** `actionlint` 1.7.12 (2026-03-30) and
+  `zizmor` 1.33.1 (2026-11-22), which flags `pull_request_target` misuse,
+  run on the reusable workflow and the template caller.
+- **Tool repo CI:** typecheck, lint and tests with `vitest` 5.1.2
+  (2026-11-25) on Node 24 and 26, on Linux and macOS.
+- **Host smoke test (ticket 1.8):** install from the docs on Claude Code,
+  Codex CLI and Amp in an orb. Check that restricted is the default and
+  that interactive is set only where the docs say.
+
+## Considered options
+
+- **Python with the official `mcp` SDK (2.3.0, 2026-10-02) and `uvx`.**
+  This was the close second, and it is the maintainer's main language. The
+  stdlib `sqlite3` has FTS5, and `ruamel.yaml` 0.19.1 parses YAML 1.2.
+  TypeScript won on the reference SDK, `npx` being the form host docs show,
+  and Node being on more laptops than `uv`. The rev spec does not depend on
+  the choice.
+- **Go with the official `go-sdk` (v1.9.0, 2026-11-30).** A single static
+  binary, and gitleaks could be linked in as a library. Rejected: it is not
+  the maintainer's language, and per-platform release binaries plus a
+  wrapper for `npx`-style install cost more than Phase 1 needs.
+- **A standalone binary (Node single executable) or a `uvx` package as well
+  as npm.** Deferred until a Phase 1 user's host lacks Node.
+- **A BM25 library.** `minisearch` 7.2.0 (2025-09-16) scores BM25+ with its
+  own tokenizer, fuzzy and prefix matching; `wink-bm25-text-search` was last
+  released 2022-11. At 300 records or fewer, a short scorer that shares the
+  volatile-token tokenizer is less code to trust, and it is deterministic
+  for replay.
+- **JSON (RFC 8785) for the rev preimage.** Rejected: string escaping
+  differs between JSON libraries unless every implementation adds a JCS
+  library; length prefixes need none.
+- **Hashing the raw YAML text.** Rejected: re-quoting or re-wrapping would
+  reset confirmation, and two YAML libraries never re-emit the same bytes.
+- **A template repo only, or a reusable workflow only.** See above.
+- **The GitHub Actions identity (`GITHUB_TOKEN`) as the bypass actor.**
+  Rejected: any writer's branch workflow gets it.
+- **Required approvals set to 0 so outcome PRs need no bypass.** Rejected:
+  then any writer could merge an outcome PR the validator rejected, with
+  checks posted by their own workflow.
+- **`git push` with the user's git credentials for writes.** Rejected:
+  SSH keys, credential helpers and signing vary across sandboxes, and the
+  API path needs only the token the preview already checked.
+
+## Consequences
+
+- The tool repo is private today. A store repo can call a reusable
+  workflow in a private repo only when both belong to the same owner and
+  the tool repo allows it, and publishing a public npm package exposes the
+  code anyway. Before ticket 1.7 the user decides: make the tool repo
+  public, or keep store repos under `ambientself` and enable Actions access
+  for them.
+- Manual steps for the user: the npm scope and trusted publishing for the
+  package, and the App, environment and ruleset for each store repo.
+- DESIGN.md's tool table changes in three ways, all of which need the
+  orchestrator's agreement before ticket 1.6:
+  - `agency_share` and `agency_record_outcome` gain an optional `confirm`;
+  - `agency_record_outcome` also needs `cwd` and `check`, because the
+    outcome record has `context.repo`, `context.deps` and `check`, which its
+    listed signature `(id, result, note?)` cannot fill;
+  - write tools refuse in restricted mode.

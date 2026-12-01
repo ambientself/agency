@@ -286,12 +286,26 @@ vendors without the skill.
 | `agency_context(cwd, paths?)` | read | cache freshness, number of experiences anchored to this repo, total number in the store, and up to 5 titles. Always reports totals, so a zero for this repo does not suggest the store is empty. |
 | `agency_search(cwd, query, paths?)` | read | ranked results with observations |
 | `agency_get(id)` | read | one experience with all outcomes |
-| `agency_share(cwd, draft)` | write | gate, preview, PR (needs host approval) |
-| `agency_record_outcome(id, result, note?)` | write | gate, preview, one-file PR (needs host approval) |
+| `agency_share(cwd, draft, confirm?, file?, path?)` | write | gate, preview, PR (needs host approval) |
+| `agency_record_outcome(cwd, id, result, check, note?, confirm?, file?, path?)` | write | gate, preview, one-file PR (needs host approval) |
 
 Tools take a working directory and file paths. The MCP derives `repo:`,
 `path:` and `dep:` from git itself; no model or human types an anchor
 ([ADR 0004](docs/adr/0004-anchors-derived-from-git.md)).
+
+Write tools run in two calls
+([ADR 0011](docs/adr/0011-phase1-stack-and-store-ci.md)). Without
+`confirm`, the call runs the gate and returns a preview: the exact `file`
+and `path`, the derived anchors, the audience and the PR author, plus
+`confirm`, an HMAC the server keys with a secret the agent never sees. The
+publish call passes `confirm` back with that `file` and `path`, so the
+host's approval prompt shows the exact text that will be pushed. Nothing
+is regenerated: the server checks the HMAC (30-minute expiry), re-runs the
+schema check and the gate, re-derives anchors, audience and author, and
+refuses on any difference. Write
+tools refuse in restricted mode. `agency_record_outcome` takes `cwd` to
+fill the outcome's `context`, and a separate `check` argument (`ran` or
+`skipped`).
 
 ### Search
 
@@ -328,7 +342,8 @@ MCP has no handshake that reports a client's approval policy, so "unknown"
 is the normal case and the rule is deterministic:
 `effective_mode = restricted if CI is set or config.mode != "interactive"`.
 Phase 1 install steps for each user set `interactive` explicitly on hosts
-that qualify; otherwise recall returns only ids.
+that qualify; otherwise recall returns only ids and write tools refuse,
+saying how to enable `interactive`.
 
 ### What the reader sees
 
@@ -469,7 +484,8 @@ GitHub support to purge the PR refs.
   `git fetch` of the store. The MCP never executes or fetches anything named
   in a record.
 - **Write tools** write only to the store repo, through a PR, with host
-  approval and the human's own auth.
+  approval and the human's own auth, and only when the effective mode is
+  `interactive`.
 - **Restricted by default.** Without an enforced approval channel, no
   contributor text reaches the model.
 - **Dangerous-advice lint.** CI labels PRs whose body, `applies_when`,
@@ -611,7 +627,10 @@ Resolutions that settled a split:
 | Retirement | Two distinct-person contradictions open a human review | Astra and Fable over automatic retirement |
 
 Decided by the user: no GitHub Secret Protection licence (2026-12-01), so
-there is no server-side push protection.
+there is no server-side push protection. Also decided by the user
+(2026-12-01, [ADR 0011](docs/adr/0011-phase1-stack-and-store-ci.md)): the
+tool repo becomes public, the package is `@ambientself/agency`, and the write
+tools take the signatures in the tool table above.
 
 ## Open decisions
 

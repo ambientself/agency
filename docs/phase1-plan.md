@@ -34,7 +34,8 @@ ADR 0011; id and outcome filename formats; CLI `agency rev <file>` and
 and refuses to tag when `store.yml`'s version disagrees, and a first
 published version.
 
-Depends on: Phase 0 pass; the user's npm scope (manual step).
+Depends on: Phase 0 pass; the tool repo made public and the `@ambientself`
+npm scope set up for trusted publishing (manual steps).
 
 Acceptance:
 - `spec/rev-vectors.json` passes in the TypeScript code and in a separate
@@ -140,9 +141,7 @@ mode only.
 - Outcome writes one file named from the PR author's login, with
   `context` from 1.2.
 
-Depends on: 1.2, 1.3, 1.5; 1.7 for the end-to-end criterion; the
-orchestrator's agreement on the tool signature changes listed at the end
-of ADR 0011.
+Depends on: 1.2, 1.3, 1.5; 1.7 for the end-to-end criterion.
 
 Acceptance:
 - Fake-API tests cover the request sequence, a token that is not a user, a
@@ -162,7 +161,7 @@ re-scan, dangerous-advice lint, outcome validator and SHA-pinned merge,
 `store-template/` and the template repo; a setup guide with the manual
 steps from ADR 0011.
 
-Depends on: 1.1, 1.3; the user's decision on tool repo visibility.
+Depends on: 1.1, 1.3.
 
 Acceptance:
 - `actionlint` and `zizmor` are clean.

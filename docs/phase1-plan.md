@@ -103,6 +103,12 @@ Acceptance:
   it blocks. A fake private key placed across the 100,000-byte boundary
   blocks (by the cap). A fake key at the end of a file exactly at the cap
   is found.
+- Stdin transport: each pass's stdin is a private regular file holding
+  the whole staged input. A test asserts the descriptor gitleaks gets is a
+  regular file, not a pipe. With a test build that streams the same input
+  through a pipe in two writes, a small fake encrypted private key split
+  at its header's blank line is missed while the canary still reports;
+  the real build finds it.
 - Binary sniffing fails closed: a file with a NUL byte or invalid UTF-8
   blocks before gitleaks runs. Text that starts with `%PDF`, and the tar,
   DICOM and ISO cases from the Phase 0 self-test, either report the
@@ -187,7 +193,7 @@ Depends on: 1.1, 1.3.
 Acceptance:
 - `actionlint` and `zizmor` are clean.
 - `agency/scan` runs the 1.3 gate on each added, modified or renamed file
-  at the head SHA, on stdin. On the scratch store, these fail
+  at the head SHA, on stdin from a regular file. On the scratch store, these fail
   `agency/scan`: an experience with an email containing `false`; a PR that
   adds `diagram.svg` with a fake key; a file that is not UTF-8 text; a
   file over the cap; a PR that adds `[extend]` to

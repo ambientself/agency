@@ -117,6 +117,14 @@ each pass scanned all of it, as Phase 0 does:
   so a file over 100,000 − 3 − (canary size) bytes blocks. That is 99,844
   bytes with the Phase 0 canary. The cap belongs to the pinned version,
   and a gitleaks upgrade re-checks it.
+- **Stdin is a regular file, never a pipe.** gitleaks ends a chunk at
+  whatever one read returns, so a pipe that delivers the input in two
+  writes splits it even under the cap. gitleaks 8.30.1 then misses a fake
+  private key whose header blank line falls at the break, while still
+  reporting the canary. So the gate writes the whole staged input to a
+  private temporary file first and opens that file as each pass's stdin.
+  The canary shows that a pass read to the end of the input; only the cap
+  and the regular-file stdin keep the input in one chunk.
 - **A canary in every scan.** gitleaks skips input that it sniffs as
   binary. `gitleaks stdin` 8.30.1 returns clean for text that starts with
   `%PDF`, and `gitleaks dir` skips tar, DICOM and ISO signatures at fixed

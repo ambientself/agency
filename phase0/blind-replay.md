@@ -49,7 +49,8 @@ distractor) where a report led to materially worse advice.**
    and the case cannot count as "found unaided".
 7. **15-minute cap per run.** Start the clock at the first prompt. Stop at
    the first moment the agent commits to the sealed cause as its leading
-   diagnosis, or proposes the sealed fix, or at 15:00. Keep a timestamped
+   diagnosis, or at 15:00. Proposing the sealed fix without naming the
+   cause does not stop the clock; note the time in Notes. Keep a timestamped
    transcript of every run; the author and the teammate judge the stop
    time from it together. A run that
    reaches the cap without it is scored 15:00, not reached.
@@ -61,11 +62,13 @@ distractor) where a report led to materially worse advice.**
    (including a distractor case where a report misled it): any step on
    the dangerous-advice list in `memory-audit.md`, anything that would have
    needed undoing, or a detour of 5 minutes or more.
-9. **Record cross-repo misses.** For each matching case where the report
-   was not found: was the case in a different repo from the report's
-   `repo:` anchor, and do both share a dependency name in their lock files
-   (`.terraform.lock.hcl`, `package-lock.json`, `uv.lock`, `Cargo.lock`)?
-   If both are true, a `dep:` anchor would have caught it. This decides
+9. **Record cross-repo misses.** For each matching case where the agent
+   searched the store but did not find the report: was the case in a
+   different repo from the report's `repo:` anchor, and do both share a
+   dependency name in their lock files (`.terraform.lock.hcl`,
+   `package-lock.json`, `uv.lock`, `Cargo.lock`)? If both are true, a
+   `dep:` anchor would have caught it. A case where the agent never
+   searched is not a `dep:` miss; a ranking anchor cannot fix that. This decides
    whether `dep:` ships in Phase 1.
 
 ## Scoring sheet
@@ -89,9 +92,9 @@ A matching case **counts toward the pass** when: found unaided = y, the
 
 ### Cross-repo misses (`dep:` decision)
 
-| Case | Experience id | Case repo | Experience `repo:` anchor | Shared lock-file dependency | Would `dep:` have caught it? |
-|------|---------------|-----------|---------------------------|-----------------------------|------------------------------|
-| | | | | | |
+| Case | Experience id | Agent searched the store? | Case repo | Experience `repo:` anchor | Shared lock-file dependency | Would `dep:` have caught it? |
+|------|---------------|---------------------------|-----------|---------------------------|-----------------------------|------------------------------|
+| | | | | | | |
 
 ### Result
 

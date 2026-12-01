@@ -58,6 +58,6 @@ none gets one row saying "none".
 | Found (of existed) | |
 | Helped | |
 | Misled | |
-| Cross-repo existed-but-not-found (would a `dep:` anchor have caught it?); advisory, and the only `dep:` evidence when the replay was skipped | |
+| Cross-repo existed, searched but not found (would a `dep:` anchor have caught it?); advisory, and the only `dep:` evidence when the replay was skipped | |
 | Teammate asks to keep using it? Ask once, at the end, with the neutral question "Do you want to keep the store and the AGENTS.md line?" and write their words verbatim, with the date | |
 | **Outcome** (pass / fail) | |

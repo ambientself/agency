@@ -19,8 +19,9 @@ SDK v2 server package `@modelcontextprotocol/server` (2.4.0, 2026-10-23;
 points:
 `agency serve` (the MCP) and `agency ci <check>` (store CI). Runtime
 dependencies beyond the SDK and its `zod` 4: `yaml` 2.9.1 (2026-09-11) for
-frontmatter. The GitHub API is called with built-in `fetch`, so there is no
-Octokit dependency.
+frontmatter, and `smol-toml` 1.9.1 (2026-10-09) to check
+`.agency/patterns.toml`. The GitHub API is called with built-in `fetch`,
+so there is no Octokit dependency.
 
 Node 24 is in maintenance LTS until 2028-04-30, and Node 26 is active LTS
 (2026-10-28). Node 22 is excluded because it reaches end of life on
@@ -85,21 +86,48 @@ in two passes, the way the Phase 0 check (`phase0/secret-check.sh`) does:
 
 1. **gitleaks' built-in rules.** `--config` is a fixed file in the package
    that holds only `[extend] useDefault = true`.
-2. **The store's generic patterns, alone.** `--config` is the store's
-   `.agency/patterns.toml`, read with
-   `git show origin/HEAD:.agency/patterns.toml` so it always comes from
-   the default branch.
+2. **The store's generic patterns, alone.** The gate reads the store's
+   `.agency/patterns.toml` with
+   `git show origin/HEAD:.agency/patterns.toml`, so it always comes from
+   the default branch. `--config` is a file the gate writes from it
+   (below).
 
-`patterns.toml` must not have an `extend` key in any TOML spelling: an
-`[extend]` table, a dotted key (`extend.useDefault`), an inline table, or
-any letter case (gitleaks ignores key case). A config that extends
-gitleaks' default also takes gitleaks' global allowlist, which then hides
-the agency rules: with gitleaks 8.30.1, an email address that contains
-`false` (the allowlist regex `(?i)^true|false|null$`) and any file whose
-path ends in `.svg` pass clean. The gate blocks on a `patterns.toml` with
-`extend`, and so does CI. The global allowlist therefore applies only to
-gitleaks' own rules, as gitleaks ships them, and its path entries never
-match, because stdin input has no path.
+`patterns.toml` holds rules only, because any allowlist in it hides
+findings:
+
+- `extend` brings in gitleaks' global allowlist. With gitleaks 8.30.1, an
+  email address that contains `false` (the allowlist regex
+  `(?i)^true|false|null$`) and any file whose path ends in `.svg` pass
+  clean.
+- An allowlist written into the file hides what it names. With 8.30.1, a
+  top-level `[allowlist]` or `[[allowlists]]` and a per-rule
+  `[[rules.allowlists]]` or `[rules.allowlist]` each hid a planted
+  `ops.team@ourcorp.com`, while every canary rule still reported. The
+  canary cannot catch this.
+
+So the gate parses the file with `smol-toml` and accepts exactly these
+keys: a top-level `title` and `rules` (written `[[rules]]`), and in each
+rule `id`, `description`, `regex`, `secretGroup` and `keywords`. `id` and
+`regex` are required strings. Keys are compared exactly as decoded, so a
+key in another letter case (which gitleaks would accept, since it ignores
+case) is refused, and so is any escaped spelling of a banned key. Any
+other key blocks, in any TOML spelling (table, dotted key or inline
+table). That covers:
+
+- `extend`;
+- `[allowlist]` and `[[allowlists]]`;
+- `[rules.allowlist]`, `[[rules.allowlists]]` and `allowlist.*` keys
+  inside a rule;
+- per-rule filters such as `entropy` and `path`, which hide matches or,
+  with no path on stdin, silence the rule.
+
+A file that does not parse, or has a duplicate key, also blocks. The gate
+then writes a fresh config from the parsed values and passes that file to
+gitleaks, never the store's file. So gitleaks reads only what the check
+accepted, even where `smol-toml` and gitleaks' TOML parser would read the
+store's file differently. CI applies the same check. The global allowlist
+therefore applies only to gitleaks' own rules, as gitleaks ships them, and
+its path entries never match, because stdin input has no path.
 
 Neither pass accepts an override. Each pass gets an explicit `--config`,
 `--ignore-gitleaks-allow`, a `--gitleaks-ignore-path` pointing at an
@@ -149,7 +177,7 @@ The denylist comes from `--denylist` (default
 `$XDG_CONFIG_HOME/agency/denylist.txt`) and is matched in-process as
 case-insensitive literals. These all block: a finding, a scanner error, a
 checksum mismatch, a missing or unreadable denylist, a `patterns.toml`
-with `extend`, a file that is not UTF-8 text or is over the cap, a
+that is not rules only, a file that is not UTF-8 text or is over the cap, a
 missing canary rule, a missing report, and any exit other than 99 (the
 canary always gives findings). Findings report the rule, the field and
 the line, never the matched text
@@ -160,14 +188,41 @@ contributor text reaches GitHub only in the scanned file.
 
 Store CI re-scans with the same code, binary, checksum table and
 `patterns.toml`. `agency/scan` passes every file whose status in the
-compare is not `removed`, as it is at the head SHA, to the gate on stdin,
-so no file name (`.svg`, `node_modules/`) changes the result. A file
-that is not UTF-8 text, is over the cap or fails the canary fails the
-check. So does a PR whose
-`.agency/patterns.toml` has `extend`. The denylist is never in the
-store, so CI also uses it only if the `agency` environment has an
-`AGENCY_DENYLIST` secret. The rule that a missing denylist blocks applies
-to the local gate, not to CI.
+compare is not `removed` to the gate on stdin, with the bytes read as
+described below, so no file name (`.svg`, `node_modules/`) changes the
+result. A file that is not UTF-8 text, is over the cap or fails the canary
+fails the check. So does a PR whose `.agency/patterns.toml` is not rules
+only. The denylist is never in the store, so CI also uses it only if the
+`agency` environment has an `AGENCY_DENYLIST` secret. The rule that a
+missing denylist blocks applies to the local gate, not to CI.
+
+The `pr` job reads the changed files in a way that cannot miss one or
+scan the wrong bytes:
+
+- **The file list comes from the compare and fails closed at 300.** The
+  compare lists at most 300 changed files, with no sign that it stopped
+  there. A compare with 300 or more files, or with no `files` array,
+  fails all four checks with "too many files; split the PR".
+  - Failing closed is chosen over listing changes through the trees API.
+    Store PRs carry one experience or one outcome, a larger change can be
+    split, and a tree diff is more code to trust with its own limit (a
+    recursive tree stops at 100,000 entries or 7 MB, marked `truncated`).
+- **Mode and size come from the head tree.** The job takes the tree SHA
+  from `GET /git/commits/{head sha}` and reads
+  `GET /git/trees/{tree sha}?recursive=1`, which must not be `truncated`.
+  - Each listed file that is not `removed` must have an entry there with
+    type `blob`, mode `100644` or `100755`, and the SHA the compare
+    lists.
+  - These fail the check: a symlink (`120000`), a submodule (`160000`), a
+    missing entry, a SHA mismatch, and a `size` over the gate's cap.
+- **Bytes come from the blob.** The job reads each file with
+  `GET /git/blobs/{sha}` and decodes the base64. The decoded length must
+  equal the tree's `size`, and the git blob hash of the bytes
+  (SHA-1 of `blob <length>\0` and the bytes) must equal the SHA.
+  Otherwise the check fails.
+  - The contents API is not used. For a symlink to a file it returns the
+    target's content and reports type `file`, which was checked on a
+    public repo. For a file over 1 MB it returns no content.
 
 ## Search index
 
@@ -319,10 +374,12 @@ line(s)        = block(s), then strip U+0020 and U+0009 from the start
   - It checks out only the default-branch commit (`github.sha`), with
     `persist-credentials: false`. It runs `npx` from `$RUNNER_TEMP`, so no
     store file (`.npmrc`, `node_modules`) can change what runs.
-  - It reads the change only at that head SHA, as data: the diff from
-    `GET /compare/{default branch}...{head sha}` and file contents with
-    `?ref={head sha}`. It never reads the PR's current files and never
-    checks out or runs PR content. What it checks is exactly the commit it
+  - It reads the change only at that head SHA, as data: the file list
+    from `GET /compare/{default branch}...{head sha}`, and each file's
+    mode, size and bytes from the head commit's tree and blobs, as the
+    secret gate section describes. Every check reads files this way. It
+    never reads the PR's current files and never checks out or runs PR
+    content. What it checks is exactly the commit it
     posts results on and merges.
   - It mints an App token (below) in the `agency` environment and posts
     four check runs on that SHA: `agency/schema`, `agency/scan`,
@@ -484,7 +541,8 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   `patterns.toml` that will not load: each must block. They also port the
   Phase 0 self-test cases (`phase0/secret-check-selftest.sh`): an email
   containing `false`, a key in text submitted as an `.svg`, a
-  `patterns.toml` with `extend`, input gitleaks sniffs as binary, a file
+  `patterns.toml` that is not rules only (each `extend` and allowlist
+  form), input gitleaks sniffs as binary, a file
   over the cap, a key split at the chunk boundary, and a stand-in gitleaks
   that reports the pinned version and finds nothing. A separate check
   asserts that the matched text never appears in any output.
@@ -537,6 +595,13 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   and hides them (an email containing `false`, any `.svg` path), which
   breaks ADR 0010's fail-closed gate. Two passes cost one more gitleaks run
   per file.
+- **Reviewed allowlists in `.agency/patterns.toml`.** Rejected: an
+  allowlist hides findings the canary cannot see, and under ADR 0010 a
+  false positive costs a rewording, not an exception.
+- **Listing a PR's files through the trees API instead of failing closed
+  at 300.** Rejected: see the secret gate section.
+- **Reading files with the contents API (`?ref=`).** Rejected: it follows
+  symlinks and returns no content over 1 MB.
 - **Python with the official `mcp` SDK (2.3.0, 2026-10-02) and `uvx`.**
   This was the close second, and it is the maintainer's main language. The
   stdlib `sqlite3` has FTS5, and `ruamel.yaml` 0.19.1 parses YAML 1.2.

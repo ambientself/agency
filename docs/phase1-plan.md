@@ -78,7 +78,8 @@ Acceptance:
 ### 1.3 Secret gate
 
 Pinned gitleaks download with compiled-in checksums; two gitleaks passes
-(built-in rules, then `patterns.toml` from `origin/HEAD` alone); the
+(built-in rules, then the rules-only `patterns.toml` from `origin/HEAD`,
+checked and re-written, alone); the
 UTF-8 check, size cap and per-scan canary; denylist; fail-closed rules
 and redacted findings, exactly as ADR 0011 states. It ports the approach
 of `phase0/secret-check.sh` and the cases of its self-test. Exposed as
@@ -92,6 +93,26 @@ Acceptance:
   `patterns.toml` with `extend` in each spelling: `[extend]`,
   `extend.useDefault = true`, `extend = { useDefault = true }`, and
   `[EXTEND]` with `USEDEFAULT = true`.
+- `patterns.toml` is rules only. The template's file is accepted. Each of
+  these blocks, with an allowlist for a planted `ops.team@ourcorp.com`
+  where it applies:
+  - a top-level `[allowlist]`;
+  - `[[allowlists]]`, with and without `targetRules`;
+  - a per-rule `[[rules.allowlists]]`;
+  - a per-rule `[rules.allowlist]`;
+  - `allowlist.regexes` as a dotted key inside a rule;
+  - `[[RULES.ALLOWLISTS]]`;
+  - a key written with a `\u` escape (`"\u0061llowlists"`);
+  - `entropy` or `path` in a rule;
+  - a duplicate key;
+  - a file that does not parse.
+- With the rules-only check removed in a test build, the per-rule
+  allowlist lets the planted email through while every canary rule still
+  reports; the real build blocks it.
+- gitleaks never gets the store's file: a stand-in gitleaks records its
+  `--config`, which must be a file the gate wrote, holding only the
+  allowed keys. Real gitleaks gives the same findings with that file as
+  with the template's own file.
 - No default allowlist hides a finding: an email address containing
   `false` blocks with `agency-email`; text with an email and a fake AWS key
   blocks with both rules when the file is named `diagram.svg` or sits under
@@ -204,8 +225,25 @@ Acceptance:
   scratch store, these fail `agency/scan`: an experience with an email
   containing `false`; a PR that adds `diagram.svg` with a fake key; a
   file that is not UTF-8 text; a file over the cap; a PR that adds
-  `extend` (any spelling from 1.3) to `.agency/patterns.toml`. A clean
-  experience passes.
+  `extend` (any spelling from 1.3) or any allowlist form from 1.3 to
+  `.agency/patterns.toml`. A clean experience passes.
+- The file list fails closed at 300: a scratch PR with 300 files fails
+  all four checks with "too many files; split the PR". A PR with 299
+  clean experiences passes `agency/scan`. A fake compare with no `files`
+  array fails all four checks.
+- Files are read from the head tree and blobs, never the contents API.
+  On the scratch store, `agency/scan` fails for:
+  - a symlink to a file that holds a fake key;
+  - a symlink to a clean file;
+  - a symlink to a directory;
+  - a submodule;
+  - a 2 MB file (over the cap, refused from the tree's `size` before
+    download).
+  Against a local fake GitHub API, these fail the check too: a
+  `truncated` tree, a tree entry missing for a listed file, a SHA that
+  differs between the compare and the tree, a blob whose decoded length
+  differs from `size`, and a blob whose bytes do not hash to its SHA. A
+  code search shows no call to `/contents/` in the `ci` code.
 - No job checks out or runs PR content; the top-level `permissions` is
   `{}`; `npx` runs outside the checkout.
 - Every end-to-end rejection from ADR 0011's test strategy holds on the

@@ -134,9 +134,10 @@ then writes a fresh config from the parsed values with `smol-toml`'s
 the written file again and blocks unless it equals the accepted values.
 It passes that file to gitleaks, never the store's file. So gitleaks
 reads only what the check accepted, even where `smol-toml` and gitleaks'
-TOML parser would read the store's file differently. CI applies the same check. The global allowlist
-therefore applies only to gitleaks' own rules, as gitleaks ships them, and
-its path entries never match, because stdin input has no path.
+TOML parser would read the store's file differently. CI applies the same
+check. The global allowlist therefore applies only to gitleaks' own rules,
+as gitleaks ships them, and its path entries never match, because stdin
+input has no path.
 
 The canary shows that each rule fires, not what it covers. A change that
 narrows a rule's `regex` is caught only by CODEOWNER review of

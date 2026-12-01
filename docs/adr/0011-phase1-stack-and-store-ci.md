@@ -193,8 +193,9 @@ case-insensitive literals. These all block: a finding, a scanner error, a
 checksum mismatch, a missing or unreadable denylist, a `patterns.toml`
 that is not rules only, a file that is not UTF-8 text or is over the cap, a
 missing canary rule, a missing report, and any exit other than 99 (the
-canary always gives findings). Findings report the rule, the field and
-the line, never the matched text
+canary always gives findings). Findings report the rule and the field
+and line (for decoded YAML, the rule and the key path), never the matched
+text
 ([ADR 0010](0010-local-secret-gate-blocks-before-push.md)). The gate scans
 every string a write tool sends. The PR title, PR body, branch name and
 commit message are built only from fixed text and the experience id, so
@@ -206,7 +207,70 @@ compare is not `removed` to the gate on stdin, with the bytes read as
 described below, so no file name (`.svg`, `node_modules/`) changes the
 result. A file that is not UTF-8 text, is over the cap or fails the canary
 fails the check. So does a PR whose `.agency/patterns.toml` is not rules
-only. The denylist is never in the store, so CI also uses it only if the
+only.
+
+`agency/scan` also scans the decoded YAML, so CI checks the text the MCP
+reads. The raw bytes alone are not enough: YAML
+escapes decode to text that is not in the file. With gitleaks 8.30.1, a
+fake AWS key written as `"\x41KIA…"`, `"\U00000041KIA…"` or
+`"AKIA\x51…"`, a key split by an escaped line break (`\` at the end of
+a line in a double-quoted string), an email written with `\x40`, an escaped
+fake key used as a mapping key, and a 12-digit account id written as a hex
+integer all scanned clean as raw bytes, while every canary rule still
+reported. So the raw-bytes pass stays, and a decoded pass is added:
+
+- **Which files.** Every changed file whose name ends in `.yaml` or
+  `.yml` (outcomes, `aliases.yaml` and files under `.github/`); the
+  frontmatter of every changed `.md` file under `experiences/` and
+  `retired/`, which must have frontmatter or the check fails; and the
+  frontmatter of any other changed `.md` file whose first line is `---`.
+  The first line is tested after steps 1 and 2, so a CRLF file or a
+  trailing space after `---` does not skip the pass.
+- **Same parser as the MCP.** The pass uses the MCP's own parsing code:
+  `yaml` 2.9.1 with steps 1, 2, 4 and 5 of the `rev` parsing rules below
+  (step 3 too for `.md` files). A parse error, a duplicate key, a tag, an
+  anchor, an alias, a merge key, a key that is not a string, and a mapping
+  or sequence where the file's schema allows only a scalar each fail the
+  check. A file no schema covers, such as a workflow, gets steps 1, 2 and
+  5 only, so it may hold tabs, but it fails on any parse error, duplicate
+  key, tag, anchor, alias or merge key.
+- **Numbers as written.** A scalar that is not a string must be written in
+  plain form: `true`, `false`, a null, or a decimal integer with no sign
+  other than `-`, no leading zero and no more than 15 digits. Anything
+  else fails the check: hex, octal, exponent and float forms, `+`, and
+  leading zeros. Without this rule, `0x2DFDC1C35`, `0o133767016065` and
+  `1.2345678901e10` all decode to `12345678901`, which loses the leading
+  zero of the account id `012345678901`, so with 8.30.1 neither pass
+  found it. Large integers also lose digits in JavaScript.
+- **Every scalar, keys too.** The pass writes the decoded document in
+  order, one entry per line:
+  - a key whose value is a scalar: `<key>: <value>`;
+  - a key whose value is a mapping or sequence: `<key>:`, or `<key>: {}`
+    or `<key>: []` when it is empty;
+  - a list item: `<nearest key>: <item>`.
+
+  Each line carries only its own key, never the path above it, so the
+  `key: value` shape lets gitleaks rules that need a key name match as
+  they would on a plain file. A dotted path is not used: gitleaks 8.30.1
+  allowlists `public[_.-]?key`, so `public.key: <token>` scanned clean
+  where `key: <token>` was found. The gate keeps each line's key path
+  aside to report findings. A string is written as decoded, including
+  any line breaks. Another scalar is written as it appears in the file,
+  which the rule above makes equal to its value, and a null as an empty
+  value. Line numbers come from this text, not from the file.
+- **Same gate.** That text is scanned exactly as a file is: the leading
+  newline, the size cap, the canary, regular-file stdin, both gitleaks
+  passes and the denylist when CI has it. A finding names the file and
+  the key path, never the matched text. A key the file's schema defines
+  (such as `note` or `context.deps`) is named. Any other key, which may
+  itself be the match, is shown only by its position, such as
+  `context.deps[2]`. Over the cap, a missing canary
+  rule or a gitleaks error fails the check.
+
+The markdown body after the frontmatter is not decoded, so the raw pass
+covers it as it is read.
+
+The denylist is never in the store, so CI also uses it only if the
 `agency` environment has an `AGENCY_DENYLIST` secret. The rule that a
 missing denylist blocks applies to the local gate, not to CI.
 
@@ -560,7 +624,8 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   `patterns.toml` that is not rules only (each `extend` and allowlist
   form), input gitleaks sniffs as binary, a file
   over the cap, a key split at the chunk boundary, and a stand-in gitleaks
-  that reports the pinned version and finds nothing. A separate check
+  that reports the pinned version and finds nothing. The decoded YAML
+  pass has its own cases (ticket 1.3). A separate check
   asserts that the matched text never appears in any output.
 - **Ranking replay.** The Phase 0 seed experiences and the teammate's
   labelled incidents, used with consent and after the secret gate, form a
@@ -611,6 +676,10 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
   and hides them (an email containing `false`, any `.svg` path), which
   breaks ADR 0010's fail-closed gate. Two passes cost one more gitleaks run
   per file.
+- **Banning YAML escapes in the schema instead of scanning decoded
+  values.** Rejected by the user (2026-12-01): a scan of the decoded text
+  checks what readers see whatever the encoding, while a ban must list
+  every encoding that changes the text.
 - **Reviewed allowlists in `.agency/patterns.toml`.** Rejected: an
   allowlist hides findings the canary cannot see, and under ADR 0010 a
   false positive costs a rewording, not an exception.
@@ -661,6 +730,9 @@ to it on 2026-12-01, and DESIGN.md now shows the signatures:
 - Store PRs must change fewer than 300 files, and a store's
   `patterns.toml` holds rules only, with no allowlist: a false positive is
   reworded, not allowlisted.
+- YAML files in a store PR, including workflows under `.github/`, cannot
+  use anchors, aliases, merge keys or tags, and numbers must be written
+  in plain decimal, or `agency/scan` fails.
 - Manual steps for the user: make the tool repo public, set up the
   `@ambientself` npm scope with trusted publishing from this repo's
   release workflow, and create the App, environment and ruleset for each

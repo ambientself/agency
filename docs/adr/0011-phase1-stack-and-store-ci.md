@@ -34,10 +34,10 @@ Why:
   identically" then holds by construction, and the spec tests below keep it
   true for anyone else.
 - The FTS5 path needs nothing extra: `node:sqlite` is built in (unflagged
-  since 22.13, release candidate since 25.7) and includes FTS5. Checked on
-  Node 26.13.1 (SQLite 3.54.1): `CREATE VIRTUAL TABLE ... USING fts5` and
-  `bm25()` with column weights work. There is no native addon to compile in
-  a sandbox.
+  since 22.13, release candidate since 24.15 and 25.7) and includes FTS5. A
+  throwaway one-line check on Node 26.13.1 (SQLite 3.54.1) showed
+  `CREATE VIRTUAL TABLE ... USING fts5` and `bm25()` with column weights
+  work. There is no native addon to compile in a sandbox.
 - Every agent host takes a stdio command, and `npx` is the form host docs
   show. Node is already present in orbs and the common agent sandboxes, and
   more often on developers' laptops than `uv` is.
@@ -48,8 +48,10 @@ Why:
   `npx -y @ambientself/agency@<exact version> serve --store github.com/<org>/agency-<team> [--mode interactive]`.
   Pin the exact version, never `latest`; an upgrade is an edit to the
   registration. The package ships an `npm-shrinkwrap.json`, so `npx`
-  installs pinned transitive versions too, and is published with npm
-  provenance from this repo's release workflow.
+  installs pinned transitive versions too. npm never lets a published
+  version change, so an exact version fixes the tarball. It is published
+  from this repo's release workflow, with npm provenance once the tool repo
+  is public (npm cannot attest a private source repo).
 - Mode is a flag in each host's registration, not a global file, because
   one laptop can run a host that enforces approval and one that does not.
   `effective_mode = restricted` unless `--mode interactive` is given and the
@@ -86,8 +88,15 @@ and is matched in-process as case-insensitive literals. These all block:
 a finding, a scanner error, a checksum mismatch, a missing or unreadable
 denylist, and any exit that is not "clean". Findings report the rule, the
 field and the line, never the matched text
-([ADR 0010](0010-local-secret-gate-blocks-before-push.md)). Store CI uses
-the same binary and checksum table.
+([ADR 0010](0010-local-secret-gate-blocks-before-push.md)). The gate scans
+every string a write tool sends. The PR title, PR body, branch name and
+commit message are built only from fixed text and the experience id, so
+contributor text reaches GitHub only in the scanned file.
+
+Store CI re-scans with the same binary, checksum table and
+`patterns.toml`. The denylist is never in the store, so CI also uses it
+only if the `agency` environment has an `AGENCY_DENYLIST` secret. The rule
+that a missing denylist blocks applies to the local gate, not to CI.
 
 ## Search index
 
@@ -120,27 +129,46 @@ L("symptoms", symptoms, block)
 F("body", block(body))
 F("applies_when", block(applies_when))
 F("stale_when", block(stale_when))
-L("references", references or [], line)
+L("references", references, line)    # an empty list when the key is absent
 
 F(name, s)     = name + " " + <byte length of UTF-8 s, decimal> + "\n" + s + "\n"
 L(name, xs, f) = name + " " + <count of xs, decimal> + "\n" + F("-", f(x)) for each x in order
-block(s)       = CRLF and lone CR become LF; strip U+0020 and U+0009 from the
-                 end of each line; drop leading and trailing empty lines
+block(s)       = split s on U+000A only; strip U+0020 and U+0009 from the end of
+                 each piece; remove leading and trailing empty pieces; join the
+                 rest with U+000A, with no final U+000A
 line(s)        = block(s), then strip U+0020 and U+0009 from the start
 ```
 
-- Parsing:
-  - The file is UTF-8 without a BOM; a BOM is a schema error.
-  - After CRLF and CR are converted to LF, the first line must be `---`. The
-    frontmatter ends at the next line that is exactly `---`, and the body is
-    everything after that line.
-  - The frontmatter is parsed as YAML 1.2 (core schema), and duplicate keys
-    are an error.
+- Parsing, in order:
+  1. Decode the file as UTF-8 strictly. A BOM or invalid UTF-8 is a schema
+     error.
+  2. Convert CRLF and lone CR to LF. Then strip U+0020 and U+0009 from the
+     end of every line of the file. Without this step, YAML folds a
+     trailing space inside a `>` scalar into the middle of a line, where
+     `block` cannot remove it.
+  3. The first line must be `---`. The frontmatter ends at the next line
+     that is exactly `---`, and the body is everything after that line.
+  4. The frontmatter must not contain tabs, other C0 controls except LF,
+     DEL, C1 controls (including U+0085), U+2028 or U+2029. It must not
+     contain the escapes `\uD800` to `\uDFFF` or `\U0000D800` to
+     `\U0000DFFF` in any letter case; write the character itself.
+  5. Parse the frontmatter as YAML 1.2 (core schema). Duplicate keys,
+     tags, anchors, aliases, merge keys (`<<`) and the plain scalar `=`
+     are errors.
+- Fields:
+  - `title`, `symptoms`, `applies_when` and `stale_when` are required.
+    `references` is optional; when present it must be a list. A null value
+    is a schema error.
   - `title`, `applies_when` and `stale_when` must decode to strings, and
-    `symptoms` and `references` to lists of strings. Any other type is a
-    schema error, never coerced, so `title: 2026` must be quoted.
-  - `title` and each reference must be one line, and `symptoms` must not be
-    empty.
+    `symptoms` and `references` to lists of strings. This must hold under
+    both YAML 1.2 core and YAML 1.1 resolution, so plain values such as
+    `2026`, `2026-12-01`, `1_000`, `yes`, `on` or `1:30` must be quoted.
+    Any other type is a schema error, never coerced.
+  - Decoded strings must not contain the characters that step 4 forbids,
+    other than LF and tab (a tab can be written as the escape `\t` in a
+    double-quoted string).
+  - The decoded `title` and each decoded reference must contain no CR or
+    LF. `symptoms` must not be empty.
 - The hash covers the decoded strings, not the YAML source. Quoting style
   and `>` versus `>-` chomping do not change it. Folded versus literal
   style does, because the decoded text differs.
@@ -152,19 +180,29 @@ line(s)        = block(s), then strip U+0020 and U+0009 from the start
   needs no Unicode tables, which differ between runtimes. Symptom and
   reference order counts. A missing `references` hashes the same as an
   empty list.
+- The parsing rules are strict on purpose. Each YAML library resolves
+  types, line breaks and escapes a little differently. Every construct on
+  which the two reference libraries disagreed is a schema error, so
+  implementations agree on rejecting it instead of hashing it differently.
 - `rev` is computed and never stored in the experience file, so a stored
   value cannot drift from the text. Outcomes store it.
 - The format is frozen. Changing it changes every `rev` and needs a new ADR
   with a migration for existing outcomes.
 - The tool repo keeps `spec/rev-vectors.json` with inputs and expected
-  hashes. A short Python implementation in the tests (not shipped) must
-  produce the same hashes as the TypeScript one, which shows the spec, not
-  one codebase, defines the hash. While writing this ADR, a Node
-  implementation (`yaml` 2.9.1) and a Python one (`ruamel.yaml` 0.19.1) both
-  gave `9db6358d6f6ac6ed488429a9895db59d923e664b5d97c207f1d13ca94e090daa`
-  for the DESIGN.md example record. They gave the same value after CRLF
-  line endings, trailing whitespace, `>-` chomping and an anchor change,
-  and a different value after a title edit.
+  hashes, or the expected rejection. A short Python implementation in the
+  tests (not shipped), using `ruamel.yaml` with `typ='safe', pure=True`,
+  must give the same hash or the same rejection as the TypeScript one for
+  every vector. That shows the spec, not one codebase, defines the hash.
+- Two throwaway implementations were written from this text while writing
+  the ADR, one in Node (`yaml` 2.9.1) and one in Python (`ruamel.yaml`
+  0.19.1). They agreed on all 92 inputs tried. The inputs included the
+  reviewers' adversarial cases: YAML 1.1 types, tags, merge keys, NEL and
+  U+2028, lone and paired surrogate escapes, invalid UTF-8 and trailing
+  whitespace in a folded scalar. Both give
+  `9db6358d6f6ac6ed488429a9895db59d923e664b5d97c207f1d13ca94e090daa` for
+  the DESIGN.md example record. They give the same value after CRLF line
+  endings, trailing whitespace on every line, `>-` chomping and an anchor
+  change, and a different value after a title edit.
 
 ## Tool repo and store repos: both a template and a reusable workflow
 
@@ -194,32 +232,76 @@ line(s)        = block(s), then strip U+0020 and U+0009 from the start
   the file, and the release workflow refuses to tag when the two disagree.
   The reusable workflow pins its own actions by SHA. A bump is a PR that
   touches `.github/`, so a CODEOWNER reviews it. Dependabot may open it.
-- **What the reusable workflow does.**
-  - On `pull_request_target`, its `pr` job checks out only the base commit,
-    with `persist-credentials: false`. It reads the PR's files through the
-    API as data and never checks out or runs PR content. It mints an App
-    token (below) in the `agency` environment and posts check runs on the
-    PR head SHA: `agency/schema`, `agency/scan` and `agency/lint`, plus
-    `agency/outcome` for outcome PRs.
-  - When a PR is a valid outcome PR, the `pr` job merges it with
-    `PUT /pulls/{n}/merge`, `sha` set to the validated head. If the head
-    moved, the merge fails, and the `synchronize` event starts a fresh run.
-  - On a `push` to the default branch that touches `experiences/**` or
-    `retired/**`, the `index` job regenerates `INDEX.md`. If it changed, the
-    job opens an App PR with only `INDEX.md` and merges it, pinned to its
-    head SHA. Outcome merges do not match the paths, so they cause no index
-    commits.
-- **Dangerous-advice lint.** A match labels the PR
-  `agency:dangerous-advice`. The `agency/lint` check stays failing on that
-  head until a login listed in CODEOWNERS for `experiences/` removes the
-  label. The `unlabeled` event re-runs the check, and a new push re-applies
-  the label if the text still matches. A labelled outcome PR is not
-  auto-merged until it is cleared. GitHub Actions cannot expand team
-  membership with these tokens, which is why CODEOWNERS lists individual
-  logins.
-- **The schema check on share PRs** also requires the last
-  `lineage.shares[].by` of an added or changed experience to equal the PR
-  author. That is the one lineage field CI checks.
+- **What the reusable workflow does.** Since December 2025,
+  `pull_request_target` always runs the workflow from the default branch,
+  and `GITHUB_REF`, `GITHUB_SHA` and environment rules come from the
+  default branch whatever the PR's base is. So the `pr` job binds
+  everything to the default branch and to one head SHA, the event's
+  `pull_request.head.sha`:
+  - It does nothing, and posts nothing, in three cases:
+    - the PR's base is not the default branch;
+    - the head repo is not the store repo (forks are not supported in
+      Phase 1);
+    - the run is a re-run (`run_attempt > 1`). A re-run replays the old
+      payload with the old validator, so a fresh run needs a push or a
+      close and reopen.
+  - It checks out only the default-branch commit (`github.sha`), with
+    `persist-credentials: false`. It runs `npx` from `$RUNNER_TEMP`, so no
+    store file (`.npmrc`, `node_modules`) can change what runs.
+  - It reads the change only at that head SHA, as data: the diff from
+    `GET /compare/{default branch}...{head sha}` and file contents with
+    `?ref={head sha}`. It never reads the PR's current files and never
+    checks out or runs PR content. What it checks is exactly the commit it
+    posts results on and merges.
+  - It mints an App token (below) in the `agency` environment and posts
+    four check runs on that SHA: `agency/schema`, `agency/scan`,
+    `agency/lint` and `agency/outcome`.
+- **`agency/outcome` runs on every PR and is required.**
+  - It passes with "no outcome files" when the PR touches nothing under
+    `outcomes/`.
+  - It fails any PR that touches `outcomes/` unless the PR is exactly one
+    added file (status `added`, not renamed) that passes every outcome rule
+    from [ADR 0007](0007-outcomes-bound-to-revision.md), and changes
+    nothing else.
+  - So a share PR cannot carry an outcome, and no PR can edit or delete
+    one, even with a human approval.
+  - It adds one check that implements ADR 0007's "identity is the PR
+    author". Every push to the PR's head branch must have been made by the
+    PR author, and the latest push must have produced the event's head SHA.
+    The validator checks this with `GET /repos/{o}/{r}/activity?ref=<head ref>`.
+  - Without that check, another writer could push to Bob's outcome branch,
+    and the change would merge as Bob's. If the activity cannot be read,
+    the check fails.
+- **The outcome auto-merge.** When `agency/outcome` passes for an outcome
+  PR and the other three checks pass:
+  - The `pr` job reads the PR again and confirms that the base is still
+    the default branch and the head is still the validated SHA.
+  - It then calls `PUT /pulls/{n}/merge` with `sha` set to that head and
+    `merge_method: squash`.
+  - If the head moved, the merge fails (409), and the `synchronize` event
+    starts a fresh run.
+  - A base retargeted after this point can only send the merge to another
+    branch. The default branch is unchanged.
+- **The `index` job.** On a `push` to the default branch that touches
+  `experiences/**` or `retired/**`, it regenerates `INDEX.md`. If the file
+  changed, the job opens an App PR with only `INDEX.md` and merges it,
+  pinned to its head SHA. Outcome merges do not match those paths, so they
+  cause no index commits.
+- **Dangerous-advice lint.**
+  - Every run lints the text at the head SHA. On a match, it adds the label
+    `agency:dangerous-advice` and fails `agency/lint`.
+  - The check can pass only if the PR's timeline shows that label removed
+    after the latest push, by a login that is not the PR author and is
+    listed for `experiences/` in the default branch's `CODEOWNERS`.
+  - A removal by anyone else is undone: the run puts the label back.
+    Closing and reopening the PR does not change the result.
+  - A labelled outcome PR is not auto-merged until a CODEOWNER clears it.
+  - `CODEOWNERS` lists individual logins, so the App needs no organization
+    Members permission to expand teams.
+- **The schema check.** For an experience the PR adds, `agency/schema`
+  also requires the last `lineage.shares[].by` to equal the PR author. That
+  is the one lineage field CI checks. Edits and retirements by CODEOWNERS
+  are not share events, so they are not checked.
 
 ## Repo settings for the outcome auto-merge (manual, by the user)
 
@@ -240,15 +322,23 @@ each store repo:
 2. Create the environment `agency` in the store repo. Limit deployment
    branches to the default branch, add no required reviewers (they would
    hold every validator run), and add the secrets `AGENCY_APP_ID` and
-   `AGENCY_APP_PRIVATE_KEY`. A `pull_request_target` run is on the base
-   branch, so it may use the environment. A run on a pushed feature branch
-   may not.
+   `AGENCY_APP_PRIVATE_KEY` (and `AGENCY_DENYLIST` if CI should use the
+   denylist).
+   - A `pull_request_target` run is evaluated as the default branch, so it
+     may use the environment. A run of a workflow pushed on a feature
+     branch may not.
+   - The reusable workflow sets `environment: agency` on its jobs and
+     declares the secrets `required: true`. The caller passes them with
+     `secrets: inherit`; without that, they arrive empty.
 3. Add a branch ruleset on the default branch, enforcement active:
    - require a pull request: 1 approval, code owner review, dismiss stale
      approvals, approval of the most recent push;
-   - require status checks `agency/schema`, `agency/scan` and `agency/lint`
-     with the App as the expected source, so no other workflow can post them
-     (do not require branches to be up to date);
+   - require the status checks `agency/schema`, `agency/scan`,
+     `agency/lint` and `agency/outcome`, with the App as the expected
+     source, so no other workflow can post them. Do not require branches
+     to be up to date. GitHub offers an app as a source only after the app
+     has posted a check run, so open one test PR before creating the
+     ruleset;
    - block force pushes and deletions;
    - bypass list: the App only, mode **pull request**. Do not add GitHub
      Actions, a repository role or a team.
@@ -273,27 +363,47 @@ each store repo:
   signing in a sandbox, and the local clone stays read-only.
 - The user needs write access to the store repo. A reader without it gets
   "needs write access to `<repo>`"; forks are not supported in Phase 1.
-- In an orb, `GH_TOKEN` is a GitHub App user-to-server token that acts as
-  the user, so the PR author is the user. The Amp GitHub app must be
-  installed on the store repo.
+- A GitHub App user-to-server token acts as the user, so the PR author is
+  the user. If an orb or sandbox supplies `GH_TOKEN` as such a token, that
+  App must be installed on the store repo. Ticket 1.8 checks what Amp orbs
+  provide; the `GET /user` check above refuses anything that is not a
+  user.
+
+The rest of this section is **proposed, pending the orchestrator's
+agreement**, because it changes DESIGN.md's tool table (see Consequences):
+
 - Write tools run only when the effective mode is `interactive`, the one
   setting that says the host enforces approval of side effects. In
   restricted mode they return how to enable it.
-- Each write tool takes an optional `confirm`:
-  - Without it, the tool runs the gate and returns the exact file and path,
-    the derived anchors, the audience sentence, the PR author's login, and
-    `confirm`, a SHA-256 over those values and the store.
-  - With it, the tool derives everything again, refuses if the result no
-    longer matches `confirm`, re-runs the gate and opens the PR.
-  - The host's approval of the `confirm` call is the human's consent, given
-    after the preview is in the transcript.
+- Each write tool takes an optional `confirm` and, with it, the exact
+  `file` and `path` it previewed:
+  - Without `confirm`, the tool runs the gate and returns a preview: the
+    exact file and path (with every generated value, such as `id`, `at`,
+    dates and the outcome filename, already filled in), the derived
+    anchors, the audience sentence and the PR author's login. It also
+    returns `confirm`, an HMAC-SHA-256 over those values and the store,
+    keyed by a random secret the server process creates at start and never
+    returns. It expires after 30 minutes.
+  - With `confirm`, the tool does not regenerate anything. It checks that
+    `confirm` is an unexpired HMAC over the `file` and `path` passed in,
+    re-runs the schema check and the gate on them, derives the anchors,
+    audience and login again and refuses if any differ. Only then does it
+    open the PR.
+  - An agent cannot compute a valid `confirm` itself, so a publish always
+    follows a preview the server produced. The publish call carries the
+    whole file, so the host's approval prompt for it shows the human the
+    exact text that will be pushed. That approval is the human's consent.
+  - A host's "always allow" for a write tool would approve publishes too.
+    The install docs (ticket 1.8) say never to grant it for the agency
+    write tools.
 
 ## Test strategy for Phase 1
 
 - **Spec tests** cover:
   - rev vectors, run against both implementations (CRLF, trailing tabs,
-    U+00A0 kept, non-ASCII, missing versus empty `references`, `>` versus
-    `>-`, symptom order, a title edit);
+    trailing space inside a `>` scalar, U+00A0 kept, non-ASCII, missing
+    versus empty `references`, `>` versus `>-`, symptom order, a title
+    edit), plus expected rejections for every rule in the parsing steps;
   - schema fixtures, good and bad;
   - an anchor URL normalization table (scp-style SSH, credentials, default
     and non-default ports, case on github.com versus other hosts);
@@ -319,13 +429,22 @@ each store repo:
     counts once, earlier revisions are shown separately, and contradictions
     are always shown.
 - **Write tools** are tested against a local fake GitHub API for the
-  request sequence and its failures. Then an end-to-end run against a
-  scratch store made from the template uses the real GitHub API and real
-  workflow (manual and before each release). A share PR must open as the
-  user, and a valid outcome PR must be auto-merged. These must be rejected:
-  a mismatched login, two files, a `rev` mismatch, a retired or missing
-  experience, a bot author, an experience edit riding an outcome PR, and a
-  push after validation (the merge is refused).
+  request sequence and its failures, including a forged, expired or
+  mismatched `confirm`, a confirm across a clock tick, and refusal in
+  restricted mode. Then an end-to-end run against a scratch store made
+  from the template uses the real GitHub API and real workflow (manual and
+  before each release). A share PR must open as the user, and a valid
+  outcome PR must be auto-merged. These must be rejected, and must not be
+  mergeable by a human approval either where `agency/outcome` fails:
+  - a mismatched login, two files, a `rev` mismatch, a retired or missing
+    experience, a bot author;
+  - an experience edit riding an outcome PR, an outcome inside a share PR,
+    an edit or deletion of an existing outcome;
+  - a push by a second writer to someone else's outcome branch;
+  - a PR against a non-default base, and a base retargeted after
+    validation;
+  - a push after validation (the merge is refused), and a re-run of an old
+    run.
 - **Workflow static analysis:** `actionlint` 1.7.12 (2026-03-30) and
   `zizmor` 1.33.1 (2026-11-22), which flags `pull_request_target` misuse,
   run on the reusable workflow and the template caller.
@@ -379,9 +498,18 @@ each store repo:
   for them.
 - Manual steps for the user: the npm scope and trusted publishing for the
   package, and the App, environment and ruleset for each store repo.
+- The outcome validator adds three refusals to ADR 0007's rules, as ways
+  to enforce rules that ADR 0007 already states, not new rules:
+  - a PR whose base is not the default branch;
+  - a head branch pushed by anyone other than the PR author;
+  - a re-run.
+
+  `agency/outcome` is a required check, so ADR 0007's rules also bind PRs
+  that a human merges.
 - DESIGN.md's tool table changes in three ways, all of which need the
   orchestrator's agreement before ticket 1.6:
-  - `agency_share` and `agency_record_outcome` gain an optional `confirm`;
+  - `agency_share` and `agency_record_outcome` gain an optional `confirm`,
+    passed with the previewed `file` and `path`;
   - `agency_record_outcome` also needs `cwd` and `check`, because the
     outcome record has `context.repo`, `context.deps` and `check`, which its
     listed signature `(id, result, note?)` cannot fill;

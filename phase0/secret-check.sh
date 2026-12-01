@@ -21,7 +21,7 @@ set -u
 umask 077
 
 GITLEAKS_VERSION="8.30.1"
-MAX_BYTES=102400   # gitleaks scans in 100 KB chunks; experiences are small
+CHUNK=100000       # gitleaks reads files in 100,000-byte chunks
 
 die() { echo "secret-check: BLOCKED: $*" >&2; exit 2; }
 
@@ -65,23 +65,40 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/secret-check.XXXXXX") || die "cannot create te
 trap 'rm -rf "$work"' EXIT
 # gitleaks reports resolved paths; macOS $TMPDIR sits behind a symlink.
 work=$(cd "$work" && pwd -P) || die "cannot resolve temp dir"
-mkdir -p "$work/scan" "$work/orig" "$work/cwd" "$work/noignore" || die "cannot create temp dirs"
+mkdir -p "$work/scan" "$work/text" "$work/lines" "$work/orig" "$work/cwd" "$work/noignore" \
+  || die "cannot create temp dirs"
 
-# Stage every file as scan/<n> with one leading newline, and remember its
-# original path in orig/<n>. Neutral names keep gitleaks' path allowlists
-# (.svg, node_modules, ...) and any .gitleaksignore or .gitleaks.toml in the
-# scanned text from applying; the leading newline stops gitleaks from
-# skipping a file whose first bytes look like a PDF or RTF. Reported lines
-# are shifted back by one.
+# A canary, built at run time and appended to every staged file. Each
+# gitleaks pass must flag it in every file with every rule listed for that
+# pass below. If it does not, gitleaks did not really scan that file (it
+# skipped it as binary, or the binary or config is broken), and the check
+# fails closed.
+akid="AKIA$(printf 'QW5H7KZ2RT4M3XPL')"
+printf 'aws_access_key_id = %s\nrole arn:aws:iam::%s:role/canary\nmail canary.check@%s\nnet 10.20.0.0/16\nhost build01.%s\n' \
+  "$akid" "2109876$(printf '54321')" "example.com" "internal" > "$work/canary" || die "cannot write canary"
+# Keep each staged file (leading newline, text, trailing newline, blank
+# line, canary) inside one gitleaks chunk, so no secret is split across two.
+MAX_BYTES=$((CHUNK - 3 - $(wc -c < "$work/canary"))) || die "cannot size canary"
+
+# Stage every file as text/<n> (one leading newline, then the text, ending
+# in a newline) and scan/<n> (text/<n>, a blank line, the canary), record
+# text/<n>'s line count in lines/<n> and the original path in orig/<n>.
+# Neutral names keep gitleaks' path allowlists (.svg, node_modules, ...)
+# and any .gitleaksignore or .gitleaks.toml in the scanned text from
+# applying. Reported lines are shifted back by one; findings past
+# lines/<n> are the canary.
 n=0
 stage() {
   local src=$1 size
   n=$((n + 1))
   [ -r "$src" ] || die "cannot read $src"
   size=$(wc -c < "$src" | tr -d ' ') || die "cannot read $src"
-  [ "$size" -le "$MAX_BYTES" ] || die "$src is over 100 KB; experiences are small, so trim or split it"
+  [ "$size" -le "$MAX_BYTES" ] || die "$src is over $MAX_BYTES bytes; experiences are small, so trim or split it"
   is_text "$src" || die "$src is not UTF-8 text (binary, compressed or another encoding)"
-  { printf '\n'; cat "$src"; } > "$work/scan/$n" || die "cannot stage $src"
+  { printf '\n'; cat "$src"; } > "$work/text/$n" || die "cannot stage $src"
+  if [ -n "$(tail -c 1 "$work/text/$n")" ]; then printf '\n' >> "$work/text/$n" || die "cannot stage $src"; fi
+  wc -l < "$work/text/$n" | tr -d ' ' > "$work/lines/$n" || die "cannot stage $src"
+  { cat "$work/text/$n"; printf '\n'; cat "$work/canary"; } > "$work/scan/$n" || die "cannot stage $src"
   printf '%s' "$src" > "$work/orig/$n" || die "cannot stage $src"
 }
 for t in "${targets[@]}"; do
@@ -96,12 +113,6 @@ for t in "${targets[@]}"; do
 done
 [ "$n" -gt 0 ] || die "no files to scan"
 
-# A canary, built at run time, that each gitleaks pass must flag with every
-# rule listed for it below. If one does not fire, the scan did not really
-# run (wrong binary, broken config), and the check fails closed.
-akid="AKIA$(printf 'QW5H7KZ2RT4M3XPL')"
-printf 'aws_access_key_id = %s\nrole arn:aws:iam::%s:role/canary\nmail canary.check@%s\nnet 10.20.0.0/16\nhost build01.%s\n' \
-  "$akid" "2109876$(printf '54321')" "example.com" "internal" > "$work/scan/canary" || die "cannot write canary"
 printf '[extend]\nuseDefault = true\n' > "$work/builtin.toml" || die "cannot write config"
 
 findings="$work/findings"
@@ -110,7 +121,7 @@ printf '%s\n' '{{ range . }}{{ .RuleID }}	{{ .File }}	{{ .StartLine }}' '{{ end 
 
 # run_gitleaks LABEL CONFIG CANARY_RULE...
 run_gitleaks() {
-  local label=$1 config=$2 out="$work/$1.out" status rule file line r k
+  local label=$1 config=$2 out="$work/$1.out" status rule file line r k i
   shift 2
   (
     cd "$work/cwd" || exit 2
@@ -132,16 +143,21 @@ run_gitleaks() {
   while IFS='	' read -r rule file line; do
     [ -n "$rule" ] || continue
     k=${file##*/}
-    if [ "$k" = canary ]; then
-      echo "$rule" >> "$work/$label.canary"
+    [ -f "$work/orig/$k" ] || die "gitleaks ($label) reported an unknown file"
+    if [ "$line" -gt "$(cat "$work/lines/$k")" ]; then
+      printf '%s %s\n' "$k" "$rule" >> "$work/$label.canary" || die "cannot write canary results"
     else
-      [ -f "$work/orig/$k" ] || die "gitleaks ($label) reported an unknown file"
       printf 'gitleaks:%s\t%s:%s\n' "$rule" "$(cat "$work/orig/$k")" "$((line - 1))" >> "$findings" \
         || die "cannot write findings"
     fi
   done < "$out"
-  for r in "$@"; do
-    grep -qx "$r" "$work/$label.canary" || die "scanner self-check failed: gitleaks ($label) did not flag its canary with $r"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    i=$((i + 1))
+    for r in "$@"; do
+      grep -qxF "$i $r" "$work/$label.canary" \
+        || die "gitleaks ($label) did not fully scan $(cat "$work/orig/$i") (canary rule $r missing); gitleaks may have taken it for a binary file; reword or split it"
+    done
   done
 }
 
@@ -183,7 +199,7 @@ while [ "$k" -lt "$n" ]; do
           off = pos
         }
       }
-    }' "$denylist" "$work/scan/$k" > "$work/deny.out" || die "denylist scan failed"
+    }' "$denylist" "$work/text/$k" > "$work/deny.out" || die "denylist scan failed"
   while IFS='	' read -r rule line; do
     printf '%s\t%s:%s\n' "$rule" "$(cat "$work/orig/$k")" "$line" >> "$findings" || die "cannot write findings"
   done < "$work/deny.out"

@@ -51,6 +51,30 @@ printf 'key %s\n' "$akid" > "$tmp/svg/diagram.svg"
 printf '%%PDF-1.4\nkey %s\n' "$akid" > "$tmp/magic/exp.md"
 printf '\037\213\010\000\000' > "$tmp/binary/exp.md.gz"
 
+# gitleaks skips files whose bytes at fixed offsets look like a tar, DICOM
+# or ISO image. Each sits next to a clean file, so the per-file canary,
+# not an empty report, has to catch it.
+for kind in tar dicom iso; do mkdir "$tmp/$kind"; cp "$tmp/clean/exp.md" "$tmp/$kind/ok.md"; done
+pad() { awk -v n="$1" 'BEGIN { while (n >= 80) { printf "%079d\n", 0; n -= 80 } if (n > 0) { while (--n > 0) printf "y"; printf "\n" } }'; }
+{ pad 256; printf 'ustar\nkey %s\n' "$akid"; } > "$tmp/tar/exp.md"
+{ printf '%0127d' 0; printf 'DICM\nkey %s\n' "$akid"; } > "$tmp/dicom/exp.md"
+{ pad 32768; printf 'CD001\nkey %s\n' "$akid"; } > "$tmp/iso/exp.md"
+
+# A fake encrypted private key, whose blank line after its headers lets
+# gitleaks split a large file there, losing the key.
+d='-----'
+pem() {
+  printf '%sBEGIN RSA PRIVATE KEY%s\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,%s\n\n' "$d" "$d" "0A1B2C3D4E5F6071$(printf '8293A4B5C6D7E8F9')"
+  awk 'BEGIN { a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"; b = "abcdefghijklmnopqrstuvwxyz"
+    for (i = 0; i < 384; i++) { printf "%s", (i % 3 ? substr(a, (i * 7) % 26 + 1, 1) : substr(b, (i * 5) % 26 + 1, 1)); if (i % 64 == 63) printf "\n" } }'
+  printf '%sEND RSA PRIVATE KEY%s\n' "$d" "$d"
+}
+pem > "$tmp/pem.txt"
+pem_bytes=$(wc -c < "$tmp/pem.txt" | tr -d ' ')
+mkdir "$tmp/big" "$tmp/split" "$tmp/atcap"
+pad 120000 > "$tmp/big/exp.md"
+{ pad 99920; cat "$tmp/pem.txt"; pad $((101280 - 99920 - pem_bytes)); } > "$tmp/split/exp.md"
+
 # A denylist saved with a byte-order mark still matches its first entry.
 printf '\357\273\277Globex Industries\n' > "$tmp/bom.txt"
 
@@ -90,6 +114,14 @@ expect "allow comment is ignored"   1 "$check" --denylist "$tmp/denylist.txt" "$
 expect "allowlisted email blocks"   1 "$check" --denylist "$tmp/denylist.txt" "$tmp/email"
 expect "key in an .svg blocks"      1 "$check" --denylist "$tmp/denylist.txt" "$tmp/svg"
 expect "PDF-looking text blocks"    1 "$check" --denylist "$tmp/denylist.txt" "$tmp/magic"
+expect "tar-looking text blocks"    2 "$check" --denylist "$tmp/denylist.txt" "$tmp/tar"
+expect "DICOM-looking text blocks"  2 "$check" --denylist "$tmp/denylist.txt" "$tmp/dicom"
+expect "ISO-looking text blocks"    2 "$check" --denylist "$tmp/denylist.txt" "$tmp/iso"
+expect "oversized file blocks"      2 "$check" --denylist "$tmp/denylist.txt" "$tmp/big"
+expect "key split at a chunk blocks" 2 "$check" --denylist "$tmp/denylist.txt" "$tmp/split"
+cap=$("$check" --denylist "$tmp/denylist.txt" "$tmp/big" 2>&1 | sed -n 's/.* is over \([0-9]*\) bytes.*/\1/p')
+{ pad $((cap - pem_bytes)); cat "$tmp/pem.txt"; } > "$tmp/atcap/exp.md"
+expect "key at the end of a file at the cap blocks" 1 "$check" --denylist "$tmp/denylist.txt" "$tmp/atcap"
 expect "BOM denylist still matches" 1 "$check" --denylist "$tmp/bom.txt" "$tmp/deny"
 expect "binary file blocks"         2 "$check" --denylist "$tmp/denylist.txt" "$tmp/binary"
 expect "patterns override refused"  2 "$check" --patterns "$tmp/denylist.txt" --denylist "$tmp/denylist.txt" "$tmp/key"

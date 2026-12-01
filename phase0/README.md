@@ -65,8 +65,10 @@ What it does:
 - every denylist entry, ASCII case-insensitive, with runs of whitespace and
   line breaks treated as one space. Letters outside ASCII must match in
   case, so add both forms of such a name.
-- each gitleaks pass must also flag a canary built at run time, so a broken
-  binary or config cannot report clean.
+- a canary built at run time is appended to every scanned file, and each
+  gitleaks pass must flag it in every file. gitleaks skips files whose
+  bytes look like a tar, ISO or other binary format; such a file, or a
+  broken binary or config, then blocks instead of reporting clean.
 - findings print the rule and `file:line` only, never the matched text.
   For the denylist the rule is `denylist:entry-N`, where N is the entry's
   line in the denylist.
@@ -74,7 +76,8 @@ What it does:
 Exit 0 means clean. Exit 1 means findings; exit 2 means the check could not
 run in full: no denylist, an empty or non-UTF-8 one, gitleaks missing or
 the wrong version, a scanner error or failed canary, or a file that is not
-UTF-8 text or is over 100 KB. Both block. There is no override: edit the
+UTF-8 text or is too big (the limit, just under 100,000 bytes, keeps
+each file in one gitleaks chunk). Both block. There is no override: edit the
 text and run it again. The generic patterns are expected to flag some
 harmless text; reword it rather than weaken a pattern. `.git` directories
 inside a scanned directory are skipped.
